@@ -1,0 +1,6 @@
+{
+  "name": "Shop Manager",
+  "description": "Complete business, inventory, POS sales, expense, customer, supplier, invoicing, and financial management application for shop owners.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

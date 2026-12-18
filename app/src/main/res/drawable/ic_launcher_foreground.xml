@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft circular glow behind storefront cart -->
+    <path
+        android:fillColor="#1FFFFFFF"
+        android:pathData="M54,54m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0" />
+    <!-- Storefront awning top -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,36 L75,36 L78,44 C78,46.2 76.2,48 74,48 C71.8,48 70,46.2 70,44 C70,46.2 68.2,48 66,48 C63.8,48 62,46.2 62,44 C62,46.2 60.2,48 58,48 C55.8,48 54,46.2 54,44 C54,46.2 52.2,48 50,48 C47.8,48 46,46.2 46,44 C46,46.2 44.2,48 42,48 C39.8,48 38,46.2 38,44 C38,46.2 36.2,48 34,48 C31.8,48 30,46.2 30,44 Z" />
+    <!-- Shop body & integrated analytics bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35,51 L73,51 L73,72 C73,74.2 71.2,76 69,76 L39,76 C36.8,76 35,74.2 35,72 Z" />
+    <!-- Rising revenue chart bars cut out in accent blue -->
+    <path
+        android:fillColor="#155EEF"
+        android:pathData="M42,63 h5 v8 h-5 z" />
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M51.5,58 h5 v13 h-5 z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M61,54 h5 v17 h-5 z" />
+</vector>
