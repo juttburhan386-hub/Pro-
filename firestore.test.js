@@ -327,6 +327,8 @@ test("customers, suppliers, sales, purchases, expenses, payments: Kotlin payload
       invoiceNumber: "INV-1001",
       customerId: "cust_1",
       customerName: "Ayesha Butt",
+      customerPhone: "03027654321",
+      customerAddress: "Islamabad",
       items: [
         {
           productId: "prod_1",
@@ -346,9 +348,44 @@ test("customers, suppliers, sales, purchases, expenses, payments: Kotlin payload
       totalCost: 1000,
       paidAmount: 1000,
       remainingBalance: 500,
-      paymentMethod: "CASH",
+      paymentMethod: "BANK_TRANSFER",
+      paymentType: "PARTIAL",
       paymentStatus: "PARTIAL",
       notes: "Part payment",
+      saleDateMillis: now,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject invalid paymentType
+  await assertFails(
+    root.collection("sales").doc("sale_bad_type").set({
+      userId: ALICE_UID,
+      invoiceNumber: "INV-1099",
+      customerName: "Walk-in",
+      items: [
+        {
+          productId: "prod_1",
+          productName: "Large Pizza",
+          sku: "PIZ-001",
+          quantity: 1,
+          unitPrice: 500,
+          purchasePrice: 300,
+          lineTotal: 500,
+          lineCost: 300,
+        },
+      ],
+      subtotal: 500,
+      discount: 0,
+      taxAmount: 0,
+      totalAmount: 500,
+      totalCost: 300,
+      paidAmount: 500,
+      remainingBalance: 0,
+      paymentMethod: "CASH",
+      paymentType: "UNKNOWN_TYPE",
+      paymentStatus: "PAID",
       saleDateMillis: now,
       createdAt: created,
       updatedAt: created,
@@ -360,6 +397,7 @@ test("customers, suppliers, sales, purchases, expenses, payments: Kotlin payload
       paidAmount: 1500,
       remainingBalance: 0,
       paymentStatus: "PAID",
+      paymentMethod: "BANK_TRANSFER",
       updatedAt: pastDate(1000),
     })
   );

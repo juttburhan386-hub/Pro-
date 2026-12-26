@@ -2,6 +2,8 @@ package com.example.util
 
 import com.example.data.model.Customer
 import com.example.data.model.Expense
+import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentType
 import com.example.data.model.Product
 import com.example.data.model.Sale
 import com.example.data.model.Supplier
@@ -9,6 +11,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToLong
 
 enum class ReportPeriod(val label: String) {
     DAILY("Daily"),
@@ -70,7 +74,168 @@ data class CategoryBreakdown(
     val percentage: Float
 )
 
+data class SalePaymentCalculation(
+    val totalBill: Double,
+    val amountReceived: Double,
+    val remainingBalance: Double,
+    val paymentStatus: PaymentStatus,
+    val paymentType: PaymentType,
+    val validationError: String? = null
+)
+
+data class PaymentCollectionCalculation(
+    val originalBill: Double,
+    val previouslyPaid: Double,
+    val currentRemaining: Double,
+    val newPayment: Double,
+    val updatedPaidTotal: Double,
+    val updatedRemaining: Double,
+    val updatedStatus: PaymentStatus,
+    val validationError: String? = null
+)
+
 object FinancialCalculator {
+
+    private fun roundCurrency(value: Double): Double =
+        (value * 100.0).roundToLong() / 100.0
+
+    fun calculateSalePayment(
+        totalBillInput: Double,
+        selectedPaymentType: PaymentType,
+        rawAmountReceivedInput: Double?
+    ): SalePaymentCalculation {
+        val totalBill = roundCurrency(max(0.0, totalBillInput))
+        return when (selectedPaymentType) {
+            PaymentType.FULL -> SalePaymentCalculation(
+                totalBill = totalBill,
+                amountReceived = totalBill,
+                remainingBalance = 0.0,
+                paymentStatus = PaymentStatus.PAID,
+                paymentType = PaymentType.FULL,
+                validationError = null
+            )
+            PaymentType.PENDING -> SalePaymentCalculation(
+                totalBill = totalBill,
+                amountReceived = 0.0,
+                remainingBalance = totalBill,
+                paymentStatus = if (totalBill <= 0.01) PaymentStatus.PAID else PaymentStatus.PENDING,
+                paymentType = PaymentType.PENDING,
+                validationError = null
+            )
+            PaymentType.PARTIAL -> {
+                when {
+                    rawAmountReceivedInput == null -> SalePaymentCalculation(
+                        totalBill = totalBill,
+                        amountReceived = 0.0,
+                        remainingBalance = totalBill,
+                        paymentStatus = if (totalBill <= 0.01) PaymentStatus.PAID else PaymentStatus.PENDING,
+                        paymentType = PaymentType.PARTIAL,
+                        validationError = "Enter a valid amount received."
+                    )
+                    rawAmountReceivedInput < 0.0 -> SalePaymentCalculation(
+                        totalBill = totalBill,
+                        amountReceived = 0.0,
+                        remainingBalance = totalBill,
+                        paymentStatus = PaymentStatus.PENDING,
+                        paymentType = PaymentType.PARTIAL,
+                        validationError = "Amount received cannot be negative."
+                    )
+                    rawAmountReceivedInput > totalBill + 0.01 -> SalePaymentCalculation(
+                        totalBill = totalBill,
+                        amountReceived = roundCurrency(rawAmountReceivedInput),
+                        remainingBalance = 0.0,
+                        paymentStatus = PaymentStatus.PAID,
+                        paymentType = PaymentType.PARTIAL,
+                        validationError = "Amount received cannot exceed the total bill."
+                    )
+                    else -> {
+                        val received = roundCurrency(rawAmountReceivedInput.coerceIn(0.0, totalBill))
+                        val remaining = roundCurrency(max(0.0, totalBill - received))
+                        val status = when {
+                            remaining <= 0.01 -> PaymentStatus.PAID
+                            received > 0.0 -> PaymentStatus.PARTIAL
+                            else -> PaymentStatus.PENDING
+                        }
+                        SalePaymentCalculation(
+                            totalBill = totalBill,
+                            amountReceived = received,
+                            remainingBalance = if (remaining <= 0.01) 0.0 else remaining,
+                            paymentStatus = status,
+                            paymentType = PaymentType.PARTIAL,
+                            validationError = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun calculatePaymentCollection(
+        originalBillInput: Double,
+        previouslyPaidInput: Double,
+        currentRemainingInput: Double,
+        rawNewPaymentInput: Double?
+    ): PaymentCollectionCalculation {
+        val originalBill = roundCurrency(max(0.0, originalBillInput))
+        val previouslyPaid = roundCurrency(max(0.0, previouslyPaidInput))
+        val currentRemaining = roundCurrency(max(0.0, currentRemainingInput))
+
+        fun statusFor(paidTotal: Double, remaining: Double): PaymentStatus = when {
+            remaining <= 0.01 -> PaymentStatus.PAID
+            paidTotal > 0.0 -> PaymentStatus.PARTIAL
+            else -> PaymentStatus.PENDING
+        }
+
+        return when {
+            rawNewPaymentInput == null -> PaymentCollectionCalculation(
+                originalBill = originalBill,
+                previouslyPaid = previouslyPaid,
+                currentRemaining = currentRemaining,
+                newPayment = 0.0,
+                updatedPaidTotal = previouslyPaid,
+                updatedRemaining = currentRemaining,
+                updatedStatus = statusFor(previouslyPaid, currentRemaining),
+                validationError = "Enter a valid payment amount."
+            )
+            rawNewPaymentInput <= 0.0 -> PaymentCollectionCalculation(
+                originalBill = originalBill,
+                previouslyPaid = previouslyPaid,
+                currentRemaining = currentRemaining,
+                newPayment = 0.0,
+                updatedPaidTotal = previouslyPaid,
+                updatedRemaining = currentRemaining,
+                updatedStatus = statusFor(previouslyPaid, currentRemaining),
+                validationError = "Payment amount must be greater than zero."
+            )
+            rawNewPaymentInput > currentRemaining + 0.01 -> PaymentCollectionCalculation(
+                originalBill = originalBill,
+                previouslyPaid = previouslyPaid,
+                currentRemaining = currentRemaining,
+                newPayment = roundCurrency(rawNewPaymentInput),
+                updatedPaidTotal = previouslyPaid,
+                updatedRemaining = currentRemaining,
+                updatedStatus = statusFor(previouslyPaid, currentRemaining),
+                validationError = "Payment cannot exceed the remaining balance."
+            )
+            else -> {
+                val safePay = roundCurrency(rawNewPaymentInput.coerceIn(0.0, currentRemaining))
+                val updatedPaid = roundCurrency(previouslyPaid + safePay)
+                val updatedRem = roundCurrency(max(0.0, currentRemaining - safePay)).let {
+                    if (it <= 0.01) 0.0 else it
+                }
+                PaymentCollectionCalculation(
+                    originalBill = originalBill,
+                    previouslyPaid = previouslyPaid,
+                    currentRemaining = currentRemaining,
+                    newPayment = safePay,
+                    updatedPaidTotal = updatedPaid,
+                    updatedRemaining = updatedRem,
+                    updatedStatus = statusFor(updatedPaid, updatedRem),
+                    validationError = null
+                )
+            }
+        }
+    }
 
     fun calculateProfitAndLoss(
         sales: List<Sale>,

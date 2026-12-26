@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,21 +27,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ShoppingCartCheckout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -55,7 +68,6 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -71,9 +83,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.firebase.CartLineDraft
+import com.example.data.firebase.NewCustomerDraft
 import com.example.data.model.Customer
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentType
 import com.example.data.model.Product
 import com.example.data.model.Sale
 import com.example.ui.components.ConfirmDeleteDialog
@@ -84,15 +98,23 @@ import com.example.ui.components.SearchField
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AmberContainerLight
 import com.example.ui.theme.AmberDeep
+import com.example.ui.theme.AmberDue
 import com.example.ui.theme.CoralContainerLight
 import com.example.ui.theme.CoralDeep
+import com.example.ui.theme.CoralExpense
 import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldProfit
+import com.example.util.FinancialCalculator
 import com.example.util.Formatters
 import com.example.viewmodel.ShopData
-import kotlin.math.max
+import java.util.UUID
 import kotlin.math.roundToLong
+
+private enum class CustomerInputMode {
+    EXISTING,
+    NEW
+}
 
 @Composable
 fun SalesScreen(
@@ -101,13 +123,16 @@ fun SalesScreen(
     initialTab: Int = 0,
     onCreateSale: (
         customer: Customer?,
+        newCustomer: NewCustomerDraft?,
         cartLines: List<CartLineDraft>,
         discount: Double,
         applyTax: Boolean,
         taxRatePercent: Double,
         paidAmount: Double,
         paymentMethod: PaymentMethod,
+        paymentType: PaymentType,
         notes: String,
+        clientSaleId: String,
         onSuccess: (Sale) -> Unit
     ) -> Unit,
     onUpdateSale: (
@@ -120,6 +145,7 @@ fun SalesScreen(
         onDone: () -> Unit
     ) -> Unit,
     onDeleteSale: (Sale) -> Unit,
+    onRecordCustomerPayment: (Customer, Sale?, Double, PaymentMethod, String, () -> Unit) -> Unit,
     onOpenInvoice: (String) -> Unit
 ) {
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -129,12 +155,14 @@ fun SalesScreen(
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
-                text = { Text("New Sale") }
+                text = { Text("New Sale") },
+                modifier = Modifier.testTag("sales_tab_new")
             )
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                text = { Text("Sales & Invoices (${data.sales.size})") }
+                text = { Text("Sales & Invoices (${data.sales.size})") },
+                modifier = Modifier.testTag("sales_tab_history")
             )
         }
 
@@ -150,41 +178,54 @@ fun SalesScreen(
                 isBusy = isBusy,
                 onOpenInvoice = onOpenInvoice,
                 onUpdateSale = onUpdateSale,
-                onDeleteSale = onDeleteSale
+                onDeleteSale = onDeleteSale,
+                onRecordCustomerPayment = onRecordCustomerPayment
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PosNewSaleTab(
     data: ShopData,
     isBusy: Boolean,
     onCreateSale: (
         customer: Customer?,
+        newCustomer: NewCustomerDraft?,
         cartLines: List<CartLineDraft>,
         discount: Double,
         applyTax: Boolean,
         taxRatePercent: Double,
         paidAmount: Double,
         paymentMethod: PaymentMethod,
+        paymentType: PaymentType,
         notes: String,
+        clientSaleId: String,
         onSuccess: (Sale) -> Unit
     ) -> Unit
 ) {
     val sym = data.settings.currencySymbol
     var searchQuery by remember { mutableStateOf("") }
     val cartQuantities = remember { mutableStateMapOf<String, Long>() }
+
+    // Customer information directly on the POS page
+    var customerMode by remember { mutableStateOf(CustomerInputMode.EXISTING) }
     var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
     var customerExpanded by remember { mutableStateOf(false) }
+    var newCustomerName by remember { mutableStateOf("") }
+    var newCustomerPhone by remember { mutableStateOf("") }
+    var newCustomerAddress by remember { mutableStateOf("") }
+
+    // Billing & Payment state
     var discountStr by remember { mutableStateOf("") }
     var applyTax by remember(data.settings.taxEnabled) { mutableStateOf(data.settings.taxEnabled) }
     var paymentMethod by remember { mutableStateOf(PaymentMethod.CASH) }
-    var paymentMode by remember { mutableStateOf("FULL") } // FULL, PARTIAL, PENDING
-    var paidAmountStr by remember { mutableStateOf("") }
+    var paymentType by remember { mutableStateOf(PaymentType.FULL) }
+    var amountReceivedStr by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var clientSaleId by remember { mutableStateOf(UUID.randomUUID().toString()) }
 
     val cartLines = remember(data.products, cartQuantities.toMap()) {
         data.products.mapNotNull { product ->
@@ -195,26 +236,31 @@ private fun PosNewSaleTab(
     }
 
     val subtotal = cartLines.sumOf { it.unitPrice * it.quantity }
-    val discount = (discountStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, subtotal)
+    val rawDiscount = discountStr.toDoubleOrNull()
+    val discountInvalid = discountStr.isNotBlank() && (rawDiscount == null || rawDiscount < 0.0 || rawDiscount > subtotal)
+    val discount = (rawDiscount ?: 0.0).coerceIn(0.0, subtotal)
     val netAfterDiscount = (subtotal - discount).coerceAtLeast(0.0)
     val taxAmount = if (applyTax && data.settings.taxRatePercent > 0.0) {
         ((netAfterDiscount * data.settings.taxRatePercent / 100.0) * 100.0).roundToLong() / 100.0
     } else 0.0
-    val totalAmount = ((netAfterDiscount + taxAmount) * 100.0).roundToLong() / 100.0
+    val totalBill = ((netAfterDiscount + taxAmount) * 100.0).roundToLong() / 100.0
 
-    LaunchedEffect(totalAmount, paymentMode) {
-        when (paymentMode) {
-            "FULL" -> paidAmountStr = if (totalAmount > 0.0) totalAmount.toString() else "0"
-            "PENDING" -> paidAmountStr = "0"
-        }
+    val parsedAmountReceived = when (paymentType) {
+        PaymentType.FULL -> totalBill
+        PaymentType.PENDING -> 0.0
+        PaymentType.PARTIAL -> if (amountReceivedStr.isBlank()) null else amountReceivedStr.toDoubleOrNull()
+    }
+    val paymentCalc = remember(totalBill, paymentType, parsedAmountReceived) {
+        FinancialCalculator.calculateSalePayment(
+            totalBillInput = totalBill,
+            selectedPaymentType = paymentType,
+            rawAmountReceivedInput = parsedAmountReceived
+        )
     }
 
-    val paidAmount = when (paymentMode) {
-        "FULL" -> totalAmount
-        "PENDING" -> 0.0
-        else -> (paidAmountStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, totalAmount)
+    val latestSelectedCustomer = selectedCustomer?.let { sel ->
+        data.customers.firstOrNull { it.id == sel.id } ?: sel
     }
-    val remainingBalance = max(0.0, ((totalAmount - paidAmount) * 100.0).roundToLong() / 100.0)
 
     val filteredProducts = remember(data.products, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -223,300 +269,793 @@ private fun PosNewSaleTab(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            SearchField(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                placeholder = "Search products to add...",
-                testTag = "pos_search_input"
-            )
-        }
+    fun submitSale() {
+        if (isBusy) return
+        val hasExistingCustomer = customerMode == CustomerInputMode.EXISTING && latestSelectedCustomer != null
+        val hasNewCustomerName = customerMode == CustomerInputMode.NEW && newCustomerName.trim().isNotEmpty()
+        val hasNewCustomerPhone = customerMode == CustomerInputMode.NEW && newCustomerPhone.trim().isNotEmpty()
+        val hasCreditBalance = paymentCalc.remainingBalance > 0.01
 
-        if (filteredProducts.isEmpty()) {
-            item {
-                EmptyStateView(
-                    icon = Icons.Rounded.PointOfSale,
-                    title = "No Products Available",
-                    subtitle = "Add products with stock first before creating a sale."
-                )
+        when {
+            cartLines.isEmpty() -> errorMessage = "Add at least one product to complete the sale."
+            discountInvalid -> errorMessage = "Enter a valid discount between 0 and subtotal."
+            paymentCalc.validationError != null -> errorMessage = paymentCalc.validationError
+            customerMode == CustomerInputMode.NEW && (newCustomerName.isNotBlank() || newCustomerPhone.isNotBlank() || newCustomerAddress.isNotBlank()) && newCustomerName.isBlank() -> {
+                errorMessage = "Enter the customer's full name."
             }
-        } else {
-            items(filteredProducts, key = { it.id }) { prod ->
-                val qtyInCart = cartQuantities[prod.id] ?: 0L
-                val outOfStock = prod.stockQty <= 0L
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (qtyInCart > 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.surface
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (qtyInCart > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            customerMode == CustomerInputMode.NEW && hasNewCustomerName && !hasNewCustomerPhone -> {
+                errorMessage = "Enter the customer's phone number."
+            }
+            hasCreditBalance && !hasExistingCustomer && !hasNewCustomerName -> {
+                errorMessage = "Select an existing customer or enter a new customer's name and phone for partial/pending payments."
+            }
+            else -> {
+                errorMessage = null
+                val customerArg = if (customerMode == CustomerInputMode.EXISTING) latestSelectedCustomer else null
+                val newCustomerArg = if (customerMode == CustomerInputMode.NEW && hasNewCustomerName) {
+                    NewCustomerDraft(
+                        name = newCustomerName.trim(),
+                        phone = newCustomerPhone.trim(),
+                        address = newCustomerAddress.trim()
                     )
+                } else {
+                    null
+                }
+                val idempotencyKey = clientSaleId
+                onCreateSale(
+                    customerArg,
+                    newCustomerArg,
+                    cartLines,
+                    discount,
+                    applyTax,
+                    data.settings.taxRatePercent,
+                    paymentCalc.amountReceived,
+                    paymentMethod,
+                    paymentType,
+                    notes,
+                    idempotencyKey
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ProductThumbnail(prod.imageBase64, prod.name, size = 48.dp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(prod.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${Formatters.currency(prod.sellingPrice, sym)} • Stock: ${prod.stockQty}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (outOfStock) CoralDeep else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (qtyInCart > 0L) {
-                                Text(
-                                    "Line: ${Formatters.currency(prod.sellingPrice * qtyInCart, sym)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        if (outOfStock) {
-                            StatusBadge("Out", CoralContainerLight, CoralDeep)
-                        } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        if (qtyInCart > 1L) cartQuantities[prod.id] = qtyInCart - 1L
-                                        else cartQuantities.remove(prod.id)
-                                        errorMessage = null
-                                    },
-                                    enabled = qtyInCart > 0L
-                                ) {
-                                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease quantity")
-                                }
-                                Text(
-                                    text = qtyInCart.toString(),
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                                IconButton(
-                                    onClick = {
-                                        if (qtyInCart < prod.stockQty) {
-                                            cartQuantities[prod.id] = qtyInCart + 1L
-                                            errorMessage = null
-                                        } else {
-                                            errorMessage = "Only ${prod.stockQty} units available for ${prod.name}."
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Increase quantity", tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
+                    cartQuantities.clear()
+                    selectedCustomer = null
+                    newCustomerName = ""
+                    newCustomerPhone = ""
+                    newCustomerAddress = ""
+                    customerMode = CustomerInputMode.EXISTING
+                    discountStr = ""
+                    amountReceivedStr = ""
+                    notes = ""
+                    paymentType = PaymentType.FULL
+                    errorMessage = null
+                    clientSaleId = UUID.randomUUID().toString()
                 }
             }
         }
+    }
 
-        // Checkout Card
-        if (cartLines.isNotEmpty()) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text("Checkout & Billing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+    val customerCardContent: @Composable () -> Unit = {
+        CustomerInformationCard(
+            customers = data.customers,
+            currencySymbol = sym,
+            mode = customerMode,
+            onModeChange = { newMode ->
+                customerMode = newMode
+                errorMessage = null
+            },
+            selectedCustomer = latestSelectedCustomer,
+            customerExpanded = customerExpanded,
+            onExpandedChange = { customerExpanded = it },
+            onSelectCustomer = { cust ->
+                selectedCustomer = cust
+                customerExpanded = false
+                errorMessage = null
+            },
+            newName = newCustomerName,
+            onNewNameChange = { newCustomerName = it; errorMessage = null },
+            newPhone = newCustomerPhone,
+            onNewPhoneChange = { newCustomerPhone = it; errorMessage = null },
+            newAddress = newCustomerAddress,
+            onNewAddressChange = { newCustomerAddress = it }
+        )
+    }
 
-                        // Customer Selector
-                        ExposedDropdownMenuBox(
-                            expanded = customerExpanded,
-                            onExpandedChange = { customerExpanded = !customerExpanded }
-                        ) {
-                            OutlinedTextField(
-                                value = selectedCustomer?.name ?: "Walk-in Customer",
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Customer") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = customerExpanded) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            )
-                            ExposedDropdownMenu(
-                                expanded = customerExpanded,
-                                onDismissRequest = { customerExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Walk-in Customer") },
-                                    onClick = {
-                                        selectedCustomer = null
-                                        if (paymentMode != "FULL") paymentMode = "FULL"
-                                        customerExpanded = false
-                                    }
-                                )
-                                data.customers.forEach { cust ->
-                                    DropdownMenuItem(
-                                        text = { Text("${cust.name} (${cust.phone.ifBlank { "No phone" }})") },
-                                        onClick = {
-                                            selectedCustomer = cust
-                                            customerExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
+    val checkoutCardContent: @Composable () -> Unit = {
+        CheckoutBillingCard(
+            currencySymbol = sym,
+            cartItemCount = cartLines.sumOf { it.quantity },
+            subtotal = subtotal,
+            discountStr = discountStr,
+            onDiscountChange = { discountStr = it; errorMessage = null },
+            discount = discount,
+            discountInvalid = discountInvalid,
+            taxRatePercent = data.settings.taxRatePercent,
+            applyTax = applyTax,
+            onApplyTaxChange = { applyTax = it },
+            taxAmount = taxAmount,
+            totalBill = totalBill,
+            paymentType = paymentType,
+            onPaymentTypeChange = { type ->
+                paymentType = type
+                errorMessage = null
+                when (type) {
+                    PaymentType.FULL -> amountReceivedStr = ""
+                    PaymentType.PENDING -> amountReceivedStr = "0"
+                    PaymentType.PARTIAL -> if (amountReceivedStr == "0") amountReceivedStr = ""
+                }
+            },
+            amountReceivedStr = amountReceivedStr,
+            onAmountReceivedChange = { amountReceivedStr = it; errorMessage = null },
+            paymentCalc = paymentCalc,
+            paymentMethod = paymentMethod,
+            onPaymentMethodChange = { paymentMethod = it },
+            notes = notes,
+            onNotesChange = { notes = it },
+            errorMessage = errorMessage,
+            isBusy = isBusy,
+            canSubmit = cartLines.isNotEmpty() && !isBusy && !discountInvalid && paymentCalc.validationError == null,
+            onCompleteSale = ::submitSale
+        )
+    }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            LabeledInputField(
-                                value = discountStr,
-                                onValueChange = { discountStr = it; errorMessage = null },
-                                label = "Discount ($sym)",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                modifier = Modifier.weight(1f),
-                                testTag = "pos_discount_input"
-                            )
-                            if (data.settings.taxRatePercent > 0.0) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("Tax ${data.settings.taxRatePercent}%", style = MaterialTheme.typography.labelSmall)
-                                    Switch(checked = applyTax, onCheckedChange = { applyTax = it })
-                                }
-                            }
-                        }
-
-                        Text("Payment Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PaymentMethod.entries.forEach { method ->
-                                FilterChip(
-                                    selected = paymentMethod == method,
-                                    onClick = { paymentMethod = method },
-                                    leadingIcon = {
-                                        Icon(
-                                            when (method) {
-                                                PaymentMethod.CASH -> Icons.Rounded.Payments
-                                                PaymentMethod.CARD -> Icons.Rounded.CreditCard
-                                                PaymentMethod.OTHER -> Icons.Rounded.ShoppingCartCheckout
-                                            },
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    label = { Text(method.label) }
-                                )
-                            }
-                        }
-
-                        Text("Payment Type", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("FULL" to "Full Pay", "PARTIAL" to "Partial", "PENDING" to "Pending").forEach { (key, label) ->
-                                FilterChip(
-                                    selected = paymentMode == key,
-                                    onClick = {
-                                        if (key != "FULL" && selectedCustomer == null) {
-                                            errorMessage = "Select a registered customer for partial or pending payments."
-                                        } else {
-                                            paymentMode = key
-                                            errorMessage = null
-                                        }
-                                    },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-
-                        if (paymentMode == "PARTIAL") {
-                            LabeledInputField(
-                                value = paidAmountStr,
-                                onValueChange = { paidAmountStr = it; errorMessage = null },
-                                label = "Paid Amount ($sym)",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                testTag = "pos_paid_amount_input"
-                            )
-                        }
-
-                        LabeledInputField(
-                            value = notes,
-                            onValueChange = { notes = it },
-                            label = "Notes (optional)"
+    val productItemCard: @Composable (Product) -> Unit = { prod ->
+        val qtyInCart = cartQuantities[prod.id] ?: 0L
+        val outOfStock = prod.stockQty <= 0L
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (qtyInCart > 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.surface
+            ),
+            border = BorderStroke(
+                1.dp,
+                if (qtyInCart > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProductThumbnail(prod.imageBase64, prod.name, size = 48.dp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(prod.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${Formatters.currency(prod.sellingPrice, sym)} • Stock: ${prod.stockQty}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (outOfStock) CoralDeep else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (qtyInCart > 0L) {
+                        Text(
+                            "Line: ${Formatters.currency(prod.sellingPrice * qtyInCart, sym)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
-
-                        // Totals Box
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                SummaryRow("Subtotal", Formatters.currency(subtotal, sym))
-                                if (discount > 0.0) SummaryRow("Discount", "- ${Formatters.currency(discount, sym)}")
-                                if (taxAmount > 0.0) SummaryRow("Tax", Formatters.currency(taxAmount, sym))
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                SummaryRow("Total Amount", Formatters.currency(totalAmount, sym), bold = true)
-                                SummaryRow("Paid Now", Formatters.currency(paidAmount, sym))
-                                if (remainingBalance > 0.01) {
-                                    SummaryRow("Remaining Balance", Formatters.currency(remainingBalance, sym), highlightColor = CoralDeep)
-                                }
-                            }
-                        }
-
-                        if (errorMessage != null) {
-                            Text(errorMessage ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-
-                        Button(
-                            enabled = !isBusy,
+                    }
+                }
+                if (outOfStock) {
+                    StatusBadge("Out", CoralContainerLight, CoralDeep)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
                             onClick = {
-                                if (selectedCustomer == null && remainingBalance > 0.01) {
-                                    errorMessage = "Select a customer to leave a remaining balance."
+                                if (qtyInCart > 1L) cartQuantities[prod.id] = qtyInCart - 1L
+                                else cartQuantities.remove(prod.id)
+                                errorMessage = null
+                            },
+                            enabled = qtyInCart > 0L
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease quantity")
+                        }
+                        Text(
+                            text = qtyInCart.toString(),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                if (qtyInCart < prod.stockQty) {
+                                    cartQuantities[prod.id] = qtyInCart + 1L
+                                    errorMessage = null
                                 } else {
-                                    onCreateSale(
-                                        selectedCustomer,
-                                        cartLines,
-                                        discount,
-                                        applyTax,
-                                        data.settings.taxRatePercent,
-                                        paidAmount,
-                                        paymentMethod,
-                                        notes
-                                    ) {
-                                        cartQuantities.clear()
-                                        discountStr = ""
-                                        paidAmountStr = ""
-                                        notes = ""
-                                        paymentMode = "FULL"
-                                    }
+                                    errorMessage = "Only ${prod.stockQty} units available for ${prod.name}."
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldProfit, contentColor = Color.White),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("complete_sale_button")
+                            modifier = Modifier.testTag("pos_add_product_${prod.sku}")
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                if (isBusy) "Processing..." else "Complete Sale (${Formatters.currency(totalAmount, sym)})",
-                                fontWeight = FontWeight.Bold
-                            )
+                            Icon(Icons.Rounded.Add, contentDescription = "Increase quantity", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
             }
         }
     }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 840.dp
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                LazyColumn(
+                    modifier = Modifier.weight(1.1f),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        SearchField(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            placeholder = "Search products to add...",
+                            testTag = "pos_search_input"
+                        )
+                    }
+                    if (filteredProducts.isEmpty()) {
+                        item {
+                            EmptyStateView(
+                                icon = Icons.Rounded.PointOfSale,
+                                title = "No Products Available",
+                                subtitle = "Add products with stock first before creating a sale."
+                            )
+                        }
+                    } else {
+                        items(filteredProducts, key = { it.id }) { prod ->
+                            productItemCard(prod)
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    customerCardContent()
+                    checkoutCardContent()
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    SearchField(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = "Search products to add...",
+                        testTag = "pos_search_input"
+                    )
+                }
+
+                if (filteredProducts.isEmpty()) {
+                    item {
+                        EmptyStateView(
+                            icon = Icons.Rounded.PointOfSale,
+                            title = "No Products Available",
+                            subtitle = "Add products with stock first before creating a sale."
+                        )
+                    }
+                } else {
+                    items(filteredProducts, key = { it.id }) { prod ->
+                        productItemCard(prod)
+                    }
+                }
+
+                item {
+                    customerCardContent()
+                }
+
+                if (cartLines.isNotEmpty()) {
+                    item {
+                        checkoutCardContent()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CustomerInformationCard(
+    customers: List<Customer>,
+    currencySymbol: String,
+    mode: CustomerInputMode,
+    onModeChange: (CustomerInputMode) -> Unit,
+    selectedCustomer: Customer?,
+    customerExpanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelectCustomer: (Customer?) -> Unit,
+    newName: String,
+    onNewNameChange: (String) -> Unit,
+    newPhone: String,
+    onNewPhoneChange: (String) -> Unit,
+    newAddress: String,
+    onNewAddressChange: (String) -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        "Customer Information",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = mode == CustomerInputMode.EXISTING,
+                    onClick = { onModeChange(CustomerInputMode.EXISTING) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Select Existing") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("pos_customer_mode_existing")
+                )
+                FilterChip(
+                    selected = mode == CustomerInputMode.NEW,
+                    onClick = { onModeChange(CustomerInputMode.NEW) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Add New") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("pos_customer_mode_new")
+                )
+            }
+
+            if (mode == CustomerInputMode.EXISTING) {
+                ExposedDropdownMenuBox(
+                    expanded = customerExpanded,
+                    onExpandedChange = { onExpandedChange(!customerExpanded) }
+                ) {
+                    OutlinedTextField(
+                        value = selectedCustomer?.let { c ->
+                            if (c.phone.isNotBlank()) "${c.name} (${c.phone})" else c.name
+                        } ?: "Walk-in Customer",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Customer") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = customerExpanded) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .testTag("pos_customer_dropdown")
+                    )
+                    ExposedDropdownMenu(
+                        expanded = customerExpanded,
+                        onDismissRequest = { onExpandedChange(false) }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Walk-in Customer (Full Payment)") },
+                            onClick = { onSelectCustomer(null) }
+                        )
+                        customers.forEach { cust ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(cust.name, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            buildString {
+                                                append(cust.phone.ifBlank { "No phone" })
+                                                if (cust.outstandingBalance > 0.01) {
+                                                    append(" • Due: ${Formatters.currency(cust.outstandingBalance, currencySymbol)}")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (cust.outstandingBalance > 0.01) CoralDeep else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                onClick = { onSelectCustomer(cust) }
+                            )
+                        }
+                    }
+                }
+
+                // Auto-filled saved customer details preview
+                if (selectedCustomer != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(selectedCustomer.name, fontWeight = FontWeight.Bold)
+                                if (selectedCustomer.outstandingBalance > 0.01) {
+                                    StatusBadge(
+                                        label = "Prev Due: ${Formatters.currency(selectedCustomer.outstandingBalance, currencySymbol)}",
+                                        containerColor = CoralContainerLight,
+                                        contentColor = CoralDeep
+                                    )
+                                } else {
+                                    StatusBadge(
+                                        label = "No Dues",
+                                        containerColor = EmeraldContainerLight,
+                                        contentColor = EmeraldDeep
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    selectedCustomer.phone.ifBlank { "No phone saved" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selectedCustomer.address.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        selectedCustomer.address,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Direct inline Add New Customer fields
+                LabeledInputField(
+                    value = newName,
+                    onValueChange = onNewNameChange,
+                    label = "Customer Full Name *",
+                    testTag = "pos_new_customer_name_input"
+                )
+                LabeledInputField(
+                    value = newPhone,
+                    onValueChange = onNewPhoneChange,
+                    label = "Customer Phone Number *",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    testTag = "pos_new_customer_phone_input"
+                )
+                LabeledInputField(
+                    value = newAddress,
+                    onValueChange = onNewAddressChange,
+                    label = "Customer Address (optional)",
+                    testTag = "pos_new_customer_address_input"
+                )
+                Text(
+                    "New customer will be saved automatically and linked to this sale.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CheckoutBillingCard(
+    currencySymbol: String,
+    cartItemCount: Long,
+    subtotal: Double,
+    discountStr: String,
+    onDiscountChange: (String) -> Unit,
+    discount: Double,
+    discountInvalid: Boolean,
+    taxRatePercent: Double,
+    applyTax: Boolean,
+    onApplyTaxChange: (Boolean) -> Unit,
+    taxAmount: Double,
+    totalBill: Double,
+    paymentType: PaymentType,
+    onPaymentTypeChange: (PaymentType) -> Unit,
+    amountReceivedStr: String,
+    onAmountReceivedChange: (String) -> Unit,
+    paymentCalc: com.example.util.SalePaymentCalculation,
+    paymentMethod: PaymentMethod,
+    onPaymentMethodChange: (PaymentMethod) -> Unit,
+    notes: String,
+    onNotesChange: (String) -> Unit,
+    errorMessage: String?,
+    isBusy: Boolean,
+    canSubmit: Boolean,
+    onCompleteSale: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Checkout & Billing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "$cartItemCount item${if (cartItemCount == 1L) "" else "s"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                LabeledInputField(
+                    value = discountStr,
+                    onValueChange = onDiscountChange,
+                    label = "Discount ($currencySymbol)",
+                    isError = discountInvalid,
+                    supportingText = if (discountInvalid) "Must be between 0 and subtotal" else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                    testTag = "pos_discount_input"
+                )
+                if (taxRatePercent > 0.0) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Tax $taxRatePercent%", style = MaterialTheme.typography.labelSmall)
+                        Switch(checked = applyTax, onCheckedChange = onApplyTaxChange)
+                    }
+                }
+            }
+
+            // Order Total Banner
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SummaryRow("Subtotal", Formatters.currency(subtotal, currencySymbol))
+                    if (discount > 0.0) SummaryRow("Discount", "- ${Formatters.currency(discount, currencySymbol)}")
+                    if (taxAmount > 0.0) SummaryRow("Tax", Formatters.currency(taxAmount, currencySymbol))
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    SummaryRow(
+                        "Total Bill",
+                        Formatters.currency(totalBill, currencySymbol),
+                        bold = true,
+                        highlightColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Payment Type Selection directly below Order Total
+            Text("Payment Type", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple(PaymentType.FULL, EmeraldProfit, EmeraldContainerLight),
+                    Triple(PaymentType.PARTIAL, AmberDue, AmberContainerLight),
+                    Triple(PaymentType.PENDING, CoralExpense, CoralContainerLight)
+                ).forEach { (type, accentColor, containerColor) ->
+                    val selected = paymentType == type
+                    Surface(
+                        color = if (selected) containerColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) accentColor else MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .clickable { onPaymentTypeChange(type) }
+                            .testTag("pos_payment_type_${type.name.lowercase()}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = when (type) {
+                                    PaymentType.FULL -> Icons.Rounded.CheckCircle
+                                    PaymentType.PARTIAL -> Icons.Rounded.Payments
+                                    PaymentType.PENDING -> Icons.Rounded.Schedule
+                                },
+                                contentDescription = type.label,
+                                tint = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = type.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = paymentType == PaymentType.PARTIAL) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LabeledInputField(
+                        value = amountReceivedStr,
+                        onValueChange = onAmountReceivedChange,
+                        label = "Amount Received ($currencySymbol) *",
+                        isError = paymentCalc.validationError != null,
+                        supportingText = paymentCalc.validationError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        testTag = "pos_amount_received_input"
+                    )
+                }
+            }
+
+            // Payment Method Selection (Cash, Bank Transfer, Card, Other)
+            Text("Payment Method", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PaymentMethod.entries.forEach { method ->
+                    FilterChip(
+                        selected = paymentMethod == method,
+                        onClick = { onPaymentMethodChange(method) },
+                        leadingIcon = {
+                            Icon(
+                                when (method) {
+                                    PaymentMethod.CASH -> Icons.Rounded.Payments
+                                    PaymentMethod.BANK_TRANSFER -> Icons.Rounded.AccountBalance
+                                    PaymentMethod.CARD -> Icons.Rounded.CreditCard
+                                    PaymentMethod.OTHER -> Icons.Rounded.ShoppingCartCheckout
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(method.label) },
+                        modifier = Modifier.testTag("pos_payment_method_${method.name.lowercase()}")
+                    )
+                }
+            }
+
+            // Payment Breakdown & Status Box
+            val statusColors = paymentStatusColors(paymentCalc.paymentStatus)
+            Surface(
+                color = statusColors.first.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, statusColors.second.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Payment Status",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusColors.second
+                        )
+                        StatusBadge(
+                            label = paymentCalc.paymentStatus.badgeLabel,
+                            containerColor = statusColors.second,
+                            contentColor = Color.White,
+                            modifier = Modifier.testTag("pos_payment_status_badge")
+                        )
+                    }
+                    HorizontalDivider(color = statusColors.second.copy(alpha = 0.25f))
+                    SummaryRow("Total Bill", Formatters.currency(paymentCalc.totalBill, currencySymbol), bold = true)
+                    SummaryRow(
+                        "Amount Received",
+                        Formatters.currency(
+                            if (paymentCalc.validationError == null) paymentCalc.amountReceived else 0.0,
+                            currencySymbol
+                        ),
+                        highlightColor = EmeraldDeep
+                    )
+                    SummaryRow(
+                        "Remaining Balance",
+                        Formatters.currency(paymentCalc.remainingBalance, currencySymbol),
+                        bold = true,
+                        highlightColor = if (paymentCalc.remainingBalance > 0.01) CoralDeep else EmeraldDeep
+                    )
+                }
+            }
+
+            LabeledInputField(
+                value = notes,
+                onValueChange = onNotesChange,
+                label = "Notes (optional)",
+                testTag = "pos_notes_input"
+            )
+
+            if (errorMessage != null) {
+                Text(
+                    text = errorMessage,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("pos_error_message")
+                )
+            }
+
+            Button(
+                enabled = canSubmit,
+                onClick = onCompleteSale,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldProfit, contentColor = Color.White),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("complete_sale_button")
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Saving Sale...", fontWeight = FontWeight.Bold)
+                } else {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "Complete Sale (${Formatters.currency(totalBill, currencySymbol)})",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun paymentStatusColors(status: PaymentStatus): Pair<Color, Color> = when (status) {
+    PaymentStatus.PAID -> EmeraldContainerLight to EmeraldDeep
+    PaymentStatus.PARTIAL -> AmberContainerLight to AmberDeep
+    PaymentStatus.PENDING -> CoralContainerLight to CoralDeep
 }
 
 @Composable
@@ -532,12 +1071,12 @@ private fun SummaryRow(
     ) {
         Text(
             label,
-            style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal
         )
         Text(
             value,
-            style = if (bold) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
             fontWeight = if (bold || highlightColor != null) FontWeight.Bold else FontWeight.SemiBold,
             color = highlightColor ?: MaterialTheme.colorScheme.onSurface
         )
@@ -550,7 +1089,8 @@ private fun SalesHistoryTab(
     isBusy: Boolean,
     onOpenInvoice: (String) -> Unit,
     onUpdateSale: (Sale, List<CartLineDraft>, Double, Double, PaymentMethod, String, () -> Unit) -> Unit,
-    onDeleteSale: (Sale) -> Unit
+    onDeleteSale: (Sale) -> Unit,
+    onRecordCustomerPayment: (Customer, Sale?, Double, PaymentMethod, String, () -> Unit) -> Unit
 ) {
     val sym = data.settings.currencySymbol
     val dateFmt = data.settings.dateFormat
@@ -558,14 +1098,17 @@ private fun SalesHistoryTab(
     var statusFilter by remember { mutableStateOf("All") }
     var editingSale by remember { mutableStateOf<Sale?>(null) }
     var deletingSale by remember { mutableStateOf<Sale?>(null) }
+    var collectingSale by remember { mutableStateOf<Pair<Customer, Sale>?>(null) }
 
     val filtered = remember(data.sales, query, statusFilter) {
         val q = query.trim().lowercase()
         data.sales.filter { s ->
             val matchesQ = q.isEmpty() ||
                 s.invoiceNumber.lowercase().contains(q) ||
-                s.customerName.lowercase().contains(q)
-            val matchesSt = statusFilter == "All" || s.statusEnum.label.equals(statusFilter, ignoreCase = true)
+                s.customerName.lowercase().contains(q) ||
+                s.customerPhone.lowercase().contains(q)
+            val matchesSt = statusFilter == "All" ||
+                s.statusEnum.badgeLabel.equals(statusFilter, ignoreCase = true)
             matchesQ && matchesSt
         }
     }
@@ -579,7 +1122,7 @@ private fun SalesHistoryTab(
         SearchField(
             query = query,
             onQueryChange = { query = it },
-            placeholder = "Search invoice # or customer...",
+            placeholder = "Search invoice #, customer or phone...",
             testTag = "sales_search_input"
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -587,7 +1130,7 @@ private fun SalesHistoryTab(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("All", "Paid", "Partial", "Pending").forEach { st ->
+            listOf("All", "PAID", "PARTIALLY PAID", "PENDING").forEach { st ->
                 FilterChip(
                     selected = statusFilter == st,
                     onClick = { statusFilter = st },
@@ -609,6 +1152,8 @@ private fun SalesHistoryTab(
                 contentPadding = PaddingValues(bottom = 96.dp)
             ) {
                 items(filtered, key = { it.id }) { sale ->
+                    val linkedCustomer = data.customers.firstOrNull { it.id == sale.customerId }
+                    val colors = paymentStatusColors(sale.statusEnum)
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -625,6 +1170,14 @@ private fun SalesHistoryTab(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${sale.invoiceNumber} • ${sale.customerName}", fontWeight = FontWeight.Bold)
+                                    val phoneText = sale.customerPhone.ifBlank { linkedCustomer?.phone.orEmpty() }
+                                    if (phoneText.isNotBlank()) {
+                                        Text(
+                                            phoneText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
                                         "${sale.items.sumOf { it.quantity }} items • ${sale.methodEnum.label} • ${Formatters.dateTime(sale.saleDateMillis, dateFmt)}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -632,19 +1185,12 @@ private fun SalesHistoryTab(
                                     )
                                 }
                                 StatusBadge(
-                                    label = sale.statusEnum.label,
-                                    containerColor = when (sale.statusEnum) {
-                                        PaymentStatus.PAID -> EmeraldContainerLight
-                                        PaymentStatus.PARTIAL -> AmberContainerLight
-                                        PaymentStatus.PENDING -> CoralContainerLight
-                                    },
-                                    contentColor = when (sale.statusEnum) {
-                                        PaymentStatus.PAID -> EmeraldDeep
-                                        PaymentStatus.PARTIAL -> AmberDeep
-                                        PaymentStatus.PENDING -> CoralDeep
-                                    }
+                                    label = sale.statusEnum.badgeLabel,
+                                    containerColor = colors.first,
+                                    contentColor = colors.second
                                 )
                             }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -656,15 +1202,21 @@ private fun SalesHistoryTab(
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                    Text(
+                                        "Paid: ${Formatters.currency(sale.paidAmount, sym)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldDeep
+                                    )
                                     if (sale.remainingBalance > 0.01) {
                                         Text(
-                                            "Due: ${Formatters.currency(sale.remainingBalance, sym)}",
+                                            "Remaining: ${Formatters.currency(sale.remainingBalance, sym)}",
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
                                             color = CoralDeep
                                         )
                                     }
                                 }
-                                Row {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedButton(onClick = { onOpenInvoice(sale.id) }) {
                                         Text("Invoice")
                                     }
@@ -676,11 +1228,50 @@ private fun SalesHistoryTab(
                                     }
                                 }
                             }
+
+                            if (sale.remainingBalance > 0.01 && linkedCustomer != null) {
+                                Button(
+                                    onClick = { collectingSale = linkedCustomer to sale },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EmeraldProfit,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("receive_payment_sale_${sale.invoiceNumber}")
+                                ) {
+                                    Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Receive Payment (${Formatters.currency(sale.remainingBalance, sym)} Due)")
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    collectingSale?.let { (customer, sale) ->
+        RecordPaymentDialog(
+            title = "Receive Payment — ${sale.invoiceNumber}",
+            subtitle = "Enter the new payment received for this invoice.",
+            maxAmount = sale.remainingBalance,
+            currencySymbol = sym,
+            isBusy = isBusy,
+            customerName = customer.name,
+            customerPhone = customer.phone.ifBlank { sale.customerPhone },
+            originalBillAmount = sale.totalAmount,
+            previouslyPaidAmount = sale.paidAmount,
+            onDismiss = { collectingSale = null },
+            onSubmit = { amount, method, notes ->
+                onRecordCustomerPayment(customer, sale, amount, method, notes) {
+                    collectingSale = null
+                }
+            }
+        )
     }
 
     editingSale?.let { sale ->
@@ -711,6 +1302,7 @@ private fun SalesHistoryTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditSaleDialog(
     sale: Sale,
@@ -746,6 +1338,8 @@ private fun EditSaleDialog(
     }
     val sub = lineDrafts.sumOf { it.unitPrice * it.quantity }
     val disc = (discountStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, sub)
+    val taxRatio = if (sale.subtotal > sale.discount) sale.taxAmount / (sale.subtotal - sale.discount) else 0.0
+    val estTotal = (((sub - disc) * (1.0 + taxRatio.coerceAtLeast(0.0))) * 100.0).roundToLong() / 100.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -788,16 +1382,19 @@ private fun EditSaleDialog(
                 LabeledInputField(
                     value = paidStr,
                     onValueChange = { paidStr = it; err = null },
-                    label = "Paid Amount ($currencySymbol)",
+                    label = "Amount Received ($currencySymbol)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     PaymentMethod.entries.forEach { m ->
                         FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.label) })
                     }
                 }
                 LabeledInputField(value = notes, onValueChange = { notes = it }, label = "Notes")
-                Text("New Subtotal: ${Formatters.currency(sub - disc, currencySymbol)}", fontWeight = FontWeight.Bold)
+                Text("Estimated Total: ${Formatters.currency(estTotal, currencySymbol)}", fontWeight = FontWeight.Bold)
                 if (err != null) {
                     Text(err ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -813,6 +1410,7 @@ private fun EditSaleDialog(
                         lineDrafts.isEmpty() -> err = "Keep at least one item."
                         discount < 0.0 -> err = "Discount cannot be negative."
                         paid == null || paid < 0.0 -> err = "Enter a valid paid amount."
+                        paid > estTotal + 0.01 -> err = "Paid amount cannot exceed total bill."
                         else -> onSave(lineDrafts, discount, paid, method, notes)
                     }
                 }

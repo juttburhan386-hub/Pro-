@@ -58,13 +58,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Customer
 import com.example.data.model.InvoicePaperSize
+import com.example.data.model.PartyType
+import com.example.data.model.PaymentMethod
+import com.example.data.model.Payment
 import com.example.data.model.PaymentStatus
 import com.example.data.model.Sale
 import com.example.data.model.ShopSettings
+import com.example.ui.components.StatusBadge
 import com.example.ui.theme.AmberDeep
 import com.example.ui.theme.CoralDeep
 import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldProfit
 import com.example.ui.theme.RoyalBlue
@@ -79,7 +85,11 @@ fun InvoiceDetailScreen(
     settings: ShopSettings,
     onBack: () -> Unit,
     onRecordPayment: (Sale) -> Unit,
-    onNotify: (String, Boolean) -> Unit
+    onNotify: (String, Boolean) -> Unit,
+    customer: Customer? = null,
+    payments: List<Payment> = emptyList(),
+    isBusy: Boolean = false,
+    onSubmitPayment: ((Customer, Sale, Double, PaymentMethod, String, () -> Unit) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -88,6 +98,13 @@ fun InvoiceDetailScreen(
     var paperSize by remember(settings.invoicePaperSize) {
         mutableStateOf(InvoicePaperSize.fromRaw(settings.invoicePaperSize))
     }
+    var showReceivePaymentDialog by remember { mutableStateOf(false) }
+    val invoicePayments = remember(payments, sale.id) {
+        payments.filter { it.partyTypeEnum == PartyType.CUSTOMER && it.referenceId == sale.id }
+            .sortedByDescending { it.paymentDateMillis }
+    }
+    val displayPhone = sale.customerPhone.ifBlank { customer?.phone ?: "" }
+    val displayAddress = sale.customerAddress.ifBlank { customer?.address ?: "" }
 
     val createPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -211,19 +228,34 @@ fun InvoiceDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Customer: ${sale.customerName}", fontWeight = FontWeight.SemiBold)
+                            if (displayPhone.isNotBlank()) {
+                                Text(
+                                    "Phone: $displayPhone",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (displayAddress.isNotBlank()) {
+                                Text(
+                                    "Address: $displayAddress",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
                                 "Date: ${Formatters.dateTime(sale.saleDateMillis, settings.dateFormat)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                "Method: ${sale.methodEnum.label}",
+                                "Type: ${sale.paymentTypeEnum.label} • Method: ${sale.methodEnum.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             sale.invoiceNumber,
                             fontWeight = FontWeight.Bold,
@@ -288,7 +320,7 @@ fun InvoiceDetailScreen(
                                 .padding(horizontal = 24.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = sale.statusEnum.name,
+                                text = sale.statusEnum.badgeLabel,
                                 color = stampColor,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold
@@ -348,9 +380,83 @@ fun InvoiceDetailScreen(
                 }
             }
 
+            // Payment History Card
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Payment History (${invoicePayments.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        StatusBadge(
+                            label = "Paid: ${Formatters.currency(sale.paidAmount, sym)}",
+                            containerColor = EmeraldContainerLight,
+                            contentColor = EmeraldDeep
+                        )
+                    }
+                    if (invoicePayments.isEmpty()) {
+                        Text(
+                            if (sale.paidAmount > 0.01) {
+                                "Initial payment of ${Formatters.currency(sale.paidAmount, sym)} recorded via ${sale.methodEnum.label}."
+                            } else {
+                                "No payments received for this invoice yet."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        invoicePayments.forEachIndexed { idx, payment ->
+                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${payment.methodEnum.label} • ${Formatters.dateTime(payment.paymentDateMillis, settings.dateFormat)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (payment.notes.isNotBlank()) {
+                                        Text(
+                                            payment.notes,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text(
+                                    Formatters.currency(payment.amount, sym),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldDeep
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (sale.remainingBalance > 0.01 && !sale.customerId.isNullOrBlank()) {
                 OutlinedButton(
-                    onClick = { onRecordPayment(sale) },
+                    onClick = {
+                        if (customer != null && onSubmitPayment != null) {
+                            showReceivePaymentDialog = true
+                        } else {
+                            onRecordPayment(sale)
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -359,10 +465,30 @@ fun InvoiceDetailScreen(
                 ) {
                     Icon(Icons.Rounded.Payments, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Record Payment (${Formatters.currency(sale.remainingBalance, sym)} Due)")
+                    Text("Receive Payment (${Formatters.currency(sale.remainingBalance, sym)} Due)")
                 }
             }
         }
+    }
+
+    if (showReceivePaymentDialog && customer != null && onSubmitPayment != null) {
+        RecordPaymentDialog(
+            title = "Receive Payment — ${sale.invoiceNumber}",
+            subtitle = "Enter the new payment received for this invoice.",
+            maxAmount = sale.remainingBalance,
+            currencySymbol = sym,
+            isBusy = isBusy,
+            customerName = customer.name,
+            customerPhone = displayPhone,
+            originalBillAmount = sale.totalAmount,
+            previouslyPaidAmount = sale.paidAmount,
+            onDismiss = { showReceivePaymentDialog = false },
+            onSubmit = { amount, method, notes ->
+                onSubmitPayment(customer, sale, amount, method, notes) {
+                    showReceivePaymentDialog = false
+                }
+            }
+        )
     }
 }
 

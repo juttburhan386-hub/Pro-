@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.CartLineDraft
+import com.example.data.firebase.NewCustomerDraft
 import com.example.data.firebase.PurchaseLineDraft
 import com.example.data.firebase.ShopRepository
 import com.example.data.model.Customer
@@ -11,6 +12,7 @@ import com.example.data.model.Expense
 import com.example.data.model.MovementType
 import com.example.data.model.Payment
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentType
 import com.example.data.model.Product
 import com.example.data.model.Purchase
 import com.example.data.model.Sale
@@ -238,31 +240,36 @@ class ShopViewModel(
 
     fun createSale(
         customer: Customer?,
+        newCustomer: NewCustomerDraft? = null,
         cartLines: List<CartLineDraft>,
         discount: Double,
         applyTax: Boolean,
         taxRatePercent: Double,
         paidAmount: Double,
         paymentMethod: PaymentMethod,
+        paymentType: PaymentType = PaymentType.FULL,
         notes: String,
+        clientSaleId: String? = null,
         onSuccess: (Sale) -> Unit
     ) {
-        if (_isBusy.value) return
+        if (!_isBusy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            _isBusy.value = true
             try {
                 repository.createSale(
                     userId = currentUserId,
                     customer = customer,
+                    newCustomer = newCustomer,
                     cartLines = cartLines,
                     discount = discount,
                     applyTax = applyTax,
                     taxRatePercent = taxRatePercent,
                     paidAmountInput = paidAmount,
                     paymentMethod = paymentMethod,
-                    notes = notes
+                    paymentType = paymentType,
+                    notes = notes,
+                    clientSaleId = clientSaleId
                 ).onSuccess { sale ->
-                    _events.emit(UiEvent.ShowMessage("Invoice ${sale.invoiceNumber} created"))
+                    _events.emit(UiEvent.ShowMessage("Invoice ${sale.invoiceNumber} saved (${sale.statusEnum.badgeLabel})"))
                     onSuccess(sale)
                     _events.emit(UiEvent.OpenInvoice(sale.id))
                 }.onFailure {
@@ -446,9 +453,8 @@ class ShopViewModel(
         notes: String,
         onDone: () -> Unit = {}
     ) {
-        if (_isBusy.value) return
+        if (!_isBusy.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            _isBusy.value = true
             try {
                 repository.recordCustomerPayment(
                     userId = currentUserId,

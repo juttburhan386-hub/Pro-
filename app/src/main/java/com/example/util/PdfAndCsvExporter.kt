@@ -134,13 +134,21 @@ object PdfAndCsvExporter {
             66f,
             invSubPaint
         )
-        canvas.drawText("Method: ${sale.methodEnum.label}", pageWidth - 36f, 82f, invSubPaint)
+        canvas.drawText("Method: ${sale.methodEnum.label} • ${sale.paymentTypeEnum.label}", pageWidth - 36f, 82f, invSubPaint)
 
         // Bill To & Status Stamp
         var y = 142f
         canvas.drawText("BILL TO", 36f, y, mutedPaint)
         y += 18f
         canvas.drawText(sale.customerName, 36f, y, boldDark)
+        if (sale.customerPhone.isNotBlank()) {
+            y += 14f
+            canvas.drawText("Phone: ${sale.customerPhone}", 36f, y, mutedPaint)
+        }
+        if (sale.customerAddress.isNotBlank()) {
+            y += 13f
+            canvas.drawText(sale.customerAddress.take(48), 36f, y, mutedPaint)
+        }
 
         val statusColor = when (sale.statusEnum) {
             PaymentStatus.PAID -> Color.rgb(16, 185, 129)
@@ -155,14 +163,14 @@ object PdfAndCsvExporter {
         }
         val stampTextPaint = Paint().apply {
             color = statusColor
-            textSize = 14f
+            textSize = 12f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
         }
-        val stampRect = RectF(pageWidth - 150f, 130f, pageWidth - 36f, 166f)
+        val stampRect = RectF(pageWidth - 166f, 130f, pageWidth - 36f, 166f)
         canvas.drawRoundRect(stampRect, 8f, 8f, stampPaint)
-        canvas.drawText(sale.statusEnum.name, stampRect.centerX(), stampRect.centerY() + 5f, stampTextPaint)
+        canvas.drawText(sale.statusEnum.badgeLabel, stampRect.centerX(), stampRect.centerY() + 4f, stampTextPaint)
 
         // Table Header
         y = 195f
@@ -247,7 +255,9 @@ object PdfAndCsvExporter {
 
     private fun drawThermalInvoice(doc: PdfDocument, sale: Sale, settings: ShopSettings) {
         val pageWidth = 226 // 80mm at 72dpi
-        val pageHeight = (290 + sale.items.size * 24).coerceAtLeast(360)
+        val extraLines = (if (sale.customerPhone.isNotBlank()) 11 else 0) +
+            (if (sale.customerAddress.isNotBlank()) 11 else 0)
+        val pageHeight = (306 + extraLines + sale.items.size * 24).coerceAtLeast(380)
         val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
         val page = doc.startPage(pageInfo)
         val canvas = page.canvas
@@ -295,9 +305,19 @@ object PdfAndCsvExporter {
         y += 14f
 
         canvas.drawText("Inv: ${sale.invoiceNumber}", 10f, y, boldLeft)
-        canvas.drawText(sale.statusEnum.name, pageWidth - 10f, y, boldRight)
+        canvas.drawText(sale.statusEnum.badgeLabel, pageWidth - 10f, y, boldRight)
         y += 12f
         canvas.drawText("Cust: ${sale.customerName.take(24)}", 10f, y, leftMono)
+        y += 11f
+        if (sale.customerPhone.isNotBlank()) {
+            canvas.drawText("Tel: ${sale.customerPhone.take(24)}", 10f, y, leftMono)
+            y += 11f
+        }
+        if (sale.customerAddress.isNotBlank()) {
+            canvas.drawText(sale.customerAddress.take(30), 10f, y, leftMono)
+            y += 11f
+        }
+        canvas.drawText("Type: ${sale.paymentTypeEnum.label}", 10f, y, leftMono)
         y += 11f
         canvas.drawText(Formatters.dateTime(sale.saleDateMillis, settings.dateFormat), 10f, y, leftMono)
         y += 10f

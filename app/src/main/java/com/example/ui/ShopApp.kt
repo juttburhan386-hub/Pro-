@@ -498,16 +498,19 @@ private fun ShopWorkspaceShell(
                                 data = data,
                                 isBusy = isBusy,
                                 initialTab = salesInitialTab,
-                                onCreateSale = { customer, cart, discount, applyTax, taxRate, paid, method, notes, onSuccess ->
+                                onCreateSale = { customer, newCustomer, cart, discount, applyTax, taxRate, paid, method, paymentType, notes, clientSaleId, onSuccess ->
                                     viewModel.createSale(
                                         customer = customer,
+                                        newCustomer = newCustomer,
                                         cartLines = cart,
                                         discount = discount,
                                         applyTax = applyTax,
                                         taxRatePercent = taxRate,
                                         paidAmount = paid,
                                         paymentMethod = method,
+                                        paymentType = paymentType,
                                         notes = notes,
+                                        clientSaleId = clientSaleId,
                                         onSuccess = onSuccess
                                     )
                                 },
@@ -524,6 +527,9 @@ private fun ShopWorkspaceShell(
                                 },
                                 onDeleteSale = { sale ->
                                     viewModel.deleteSale(sale)
+                                },
+                                onRecordCustomerPayment = { cust, sale, amt, method, notes, onDone ->
+                                    viewModel.recordCustomerPayment(cust, sale, amt, method, notes, onDone)
                                 },
                                 onOpenInvoice = ::openInvoice
                             )
@@ -649,13 +655,20 @@ private fun ShopWorkspaceShell(
                             val saleId = entry.arguments?.getString("saleId") ?: ""
                             val sale = data.sales.firstOrNull { it.id == saleId }
                             if (sale != null) {
+                                val linkedCustomer = data.customers.firstOrNull { it.id == sale.customerId }
                                 InvoiceDetailScreen(
                                     sale = sale,
+                                    customer = linkedCustomer,
+                                    payments = data.payments,
                                     settings = data.settings,
+                                    isBusy = isBusy,
                                     onBack = { navController.popBackStack() },
                                     onRecordPayment = { target ->
                                         saleToPay = target
                                         navigateTopLevel(ShopDestination.PAYMENTS)
+                                    },
+                                    onSubmitPayment = { cust, targetSale, amt, method, notes, onDone ->
+                                        viewModel.recordCustomerPayment(cust, targetSale, amt, method, notes, onDone)
                                     },
                                     onNotify = { msg, err -> viewModel.emitMessage(msg, err) }
                                 )

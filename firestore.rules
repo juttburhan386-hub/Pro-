@@ -34,7 +34,7 @@ service cloud.firestore {
     }
 
     function isValidPaymentMethod(m) {
-      return m in ['CASH', 'CARD', 'OTHER'];
+      return m in ['CASH', 'BANK_TRANSFER', 'CARD', 'OTHER'];
     }
 
     function isValidPaymentStatus(s) {
@@ -122,6 +122,8 @@ service cloud.firestore {
              data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
              (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+             (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40)) &&
+             (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 250)) &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && (data.items[0] is map) &&
              isNonNegNumber(data.subtotal) &&
              isNonNegNumber(data.discount) &&
@@ -131,6 +133,7 @@ service cloud.firestore {
              isNonNegNumber(data.paidAmount) &&
              isNonNegNumber(data.remainingBalance) &&
              isValidPaymentMethod(data.paymentMethod) &&
+             (!('paymentType' in data) || data.paymentType in ['FULL', 'PARTIAL', 'PENDING']) &&
              isValidPaymentStatus(data.paymentStatus) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
              data.saleDateMillis is int && data.saleDateMillis >= 0 &&
@@ -254,13 +257,13 @@ service cloud.firestore {
         allow get, delete: if isOwner(userId) && isValidId(saleId);
         allow create: if isOwner(userId) && isValidId(saleId) &&
                          incoming().keys().hasAll(['userId', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'discount', 'taxAmount', 'totalAmount', 'totalCost', 'paidAmount', 'remainingBalance', 'paymentMethod', 'paymentStatus', 'saleDateMillis', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'invoiceNumber', 'customerId', 'customerName', 'items', 'subtotal', 'discount', 'taxAmount', 'totalAmount', 'totalCost', 'paidAmount', 'remainingBalance', 'paymentMethod', 'paymentStatus', 'notes', 'saleDateMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'customerAddress', 'items', 'subtotal', 'discount', 'taxAmount', 'totalAmount', 'totalCost', 'paidAmount', 'remainingBalance', 'paymentMethod', 'paymentType', 'paymentStatus', 'notes', 'saleDateMillis', 'createdAt', 'updatedAt']) &&
                          isValidSale(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(saleId) &&
                          isValidSale(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'items', 'subtotal', 'discount', 'taxAmount', 'totalAmount', 'totalCost', 'paidAmount', 'remainingBalance', 'paymentMethod', 'paymentStatus', 'notes', 'saleDateMillis', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'customerPhone', 'customerAddress', 'items', 'subtotal', 'discount', 'taxAmount', 'totalAmount', 'totalCost', 'paidAmount', 'remainingBalance', 'paymentMethod', 'paymentType', 'paymentStatus', 'notes', 'saleDateMillis', 'updatedAt']);
       }
 
       match /purchases/{purchaseId} {

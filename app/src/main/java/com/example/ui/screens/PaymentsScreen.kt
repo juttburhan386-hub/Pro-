@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,8 +63,13 @@ import com.example.ui.theme.AmberDue
 import com.example.ui.theme.CoralContainerLight
 import com.example.ui.theme.CoralDeep
 import com.example.ui.theme.CoralExpense
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldDeep
+import com.example.util.FinancialCalculator
 import com.example.util.Formatters
 import com.example.viewmodel.ShopData
 
@@ -190,19 +197,45 @@ fun PaymentsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text("${sale.invoiceNumber} • ${sale.customerName}", fontWeight = FontWeight.Bold)
+                                        val phone = cust?.phone?.takeIf { it.isNotBlank() } ?: sale.customerPhone
+                                        if (phone.isNotBlank()) {
+                                            Text(
+                                                phone,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         Text(
-                                            "Total: ${Formatters.currency(sale.totalAmount, sym)} • Paid: ${Formatters.currency(sale.paidAmount, sym)}",
+                                            "Bill: ${Formatters.currency(sale.totalAmount, sym)} • Paid: ${Formatters.currency(sale.paidAmount, sym)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Text(
-                                            "Remaining: ${Formatters.currency(sale.remainingBalance, sym)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = CoralDeep
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                "Remaining: ${Formatters.currency(sale.remainingBalance, sym)}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CoralDeep
+                                            )
+                                            StatusBadge(
+                                                label = sale.statusEnum.badgeLabel,
+                                                containerColor = when (sale.statusEnum) {
+                                                    PaymentStatus.PAID -> EmeraldContainerLight
+                                                    PaymentStatus.PARTIAL -> AmberContainerLight
+                                                    PaymentStatus.PENDING -> CoralContainerLight
+                                                },
+                                                contentColor = when (sale.statusEnum) {
+                                                    PaymentStatus.PAID -> EmeraldDeep
+                                                    PaymentStatus.PARTIAL -> AmberDeep
+                                                    PaymentStatus.PENDING -> CoralDeep
+                                                }
+                                            )
+                                        }
                                     }
                                     if (cust != null) {
                                         Button(
@@ -210,7 +243,7 @@ fun PaymentsScreen(
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.testTag("pay_invoice_button_${sale.invoiceNumber}")
                                         ) {
-                                            Text("Collect")
+                                            Text("Receive Payment")
                                         }
                                     }
                                 }
@@ -377,12 +410,16 @@ fun PaymentsScreen(
     payCustomerTarget?.let { (customer, sale) ->
         val maxDue = sale?.remainingBalance ?: customer.outstandingBalance
         RecordPaymentDialog(
-            title = "Collect Payment — ${customer.name}",
-            subtitle = if (sale != null) "Invoice ${sale.invoiceNumber} • Due: ${Formatters.currency(maxDue, sym)}"
-            else "Outstanding Balance: ${Formatters.currency(maxDue, sym)}",
+            title = if (sale != null) "Receive Payment — ${sale.invoiceNumber}" else "Receive Payment — ${customer.name}",
+            subtitle = if (sale != null) "Enter the new payment received for this invoice."
+            else "Enter payment received toward outstanding balance.",
             maxAmount = maxDue,
             currencySymbol = sym,
             isBusy = isBusy,
+            customerName = customer.name,
+            customerPhone = customer.phone.ifBlank { sale?.customerPhone ?: "" },
+            originalBillAmount = sale?.totalAmount ?: customer.totalPurchases,
+            previouslyPaidAmount = sale?.paidAmount ?: customer.totalPaid,
             onDismiss = {
                 payCustomerTarget = null
                 onClearInitialSale()
@@ -405,6 +442,10 @@ fun PaymentsScreen(
             maxAmount = maxDue,
             currencySymbol = sym,
             isBusy = isBusy,
+            customerName = supplier.name,
+            customerPhone = supplier.contactNumber,
+            originalBillAmount = purchase?.totalAmount ?: supplier.totalPurchaseAmount,
+            previouslyPaidAmount = purchase?.paidAmount ?: supplier.totalPaid,
             onDismiss = { paySupplierTarget = null },
             onSubmit = { amount, method, notes ->
                 onRecordSupplierPayment(supplier, purchase, amount, method, notes) {
@@ -415,6 +456,7 @@ fun PaymentsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecordPaymentDialog(
     title: String,
@@ -422,47 +464,197 @@ fun RecordPaymentDialog(
     maxAmount: Double,
     currencySymbol: String,
     isBusy: Boolean,
+    customerName: String? = null,
+    customerPhone: String? = null,
+    originalBillAmount: Double? = null,
+    previouslyPaidAmount: Double? = null,
     onDismiss: () -> Unit,
     onSubmit: (Double, PaymentMethod, String) -> Unit
 ) {
-    var amountStr by remember { mutableStateOf(if (maxAmount > 0.0) maxAmount.toString() else "") }
+    var amountStr by remember(maxAmount) {
+        mutableStateOf(
+            if (maxAmount > 0.0) {
+                if (maxAmount % 1.0 == 0.0) maxAmount.toLong().toString() else maxAmount.toString()
+            } else ""
+        )
+    }
     var method by remember { mutableStateOf(PaymentMethod.CASH) }
     var notes by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val parsedAmount = amountStr.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    val originalBill = originalBillAmount ?: maxAmount
+    val previouslyPaid = previouslyPaidAmount ?: 0.0
+    val calculation = remember(originalBill, previouslyPaid, maxAmount, parsedAmount, amountStr) {
+        FinancialCalculator.calculatePaymentCollection(
+            originalBillInput = originalBill,
+            previouslyPaidInput = previouslyPaid,
+            currentRemainingInput = maxAmount,
+            rawNewPaymentInput = if (amountStr.isBlank()) null else parsedAmount
+        )
+    }
+    val hasValidAmount = calculation.validationError == null && parsedAmount != null && parsedAmount > 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                LabeledInputField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it; errorText = null },
-                    label = "Payment Amount ($currencySymbol) *",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    testTag = "record_payment_amount_input"
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PaymentMethod.entries.forEach { m ->
-                        FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m.label) })
+
+                // Party & Bill Breakdown Card
+                if (!customerName.isNullOrBlank() || originalBillAmount != null || previouslyPaidAmount != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!customerName.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Name", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(customerName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (!customerPhone.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Phone", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(customerPhone, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (originalBillAmount != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Original Bill", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(Formatters.currency(originalBillAmount, currencySymbol), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (previouslyPaidAmount != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Previously Paid", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(Formatters.currency(previouslyPaidAmount, currencySymbol), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = EmeraldDeep)
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Remaining Balance", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    Formatters.currency(maxAmount, currencySymbol),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CoralDeep
+                                )
+                            }
+                        }
                     }
                 }
-                LabeledInputField(value = notes, onValueChange = { notes = it }, label = "Notes (optional)")
-                if (errorText != null) {
-                    Text(errorText ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
+                LabeledInputField(
+                    value = amountStr,
+                    onValueChange = { amountStr = it },
+                    label = "New Payment Amount ($currencySymbol) *",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    isError = amountStr.isNotBlank() && calculation.validationError != null,
+                    supportingText = if (amountStr.isNotBlank()) calculation.validationError else null,
+                    testTag = "record_payment_amount_input"
+                )
+
+                Text("Payment Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PaymentMethod.entries.forEach { m ->
+                        FilterChip(
+                            selected = method == m,
+                            onClick = { method = m },
+                            label = { Text(m.label) },
+                            modifier = Modifier.testTag("payment_dialog_method_${m.name.lowercase()}")
+                        )
+                    }
                 }
+
+                // Live Updated Remaining Balance & Status Preview
+                val statusContainer = when (calculation.updatedStatus) {
+                    PaymentStatus.PAID -> EmeraldContainerLight
+                    PaymentStatus.PARTIAL -> AmberContainerLight
+                    PaymentStatus.PENDING -> CoralContainerLight
+                }
+                val statusContent = when (calculation.updatedStatus) {
+                    PaymentStatus.PAID -> EmeraldDeep
+                    PaymentStatus.PARTIAL -> AmberDeep
+                    PaymentStatus.PENDING -> CoralDeep
+                }
+                Surface(
+                    color = statusContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, statusContent.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Updated Balance", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                Formatters.currency(calculation.updatedRemaining, currencySymbol),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = statusContent
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Updated Status", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            StatusBadge(
+                                label = calculation.updatedStatus.badgeLabel,
+                                containerColor = statusContainer,
+                                contentColor = statusContent
+                            )
+                        }
+                    }
+                }
+
+                LabeledInputField(value = notes, onValueChange = { notes = it }, label = "Notes (optional)")
             }
         },
         confirmButton = {
             Button(
-                enabled = !isBusy,
+                enabled = !isBusy && hasValidAmount,
                 onClick = {
-                    val amt = amountStr.toDoubleOrNull()
-                    when {
-                        amt == null || amt <= 0.0 -> errorText = "Enter a valid positive amount."
-                        amt > maxAmount + 0.01 -> errorText = "Amount cannot exceed ${Formatters.currency(maxAmount, currencySymbol)}."
-                        else -> onSubmit(amt, method, notes)
+                    val safeAmt = parsedAmount ?: return@Button
+                    if (calculation.validationError == null && safeAmt > 0.0) {
+                        onSubmit(safeAmt, method, notes)
                     }
                 },
                 modifier = Modifier.testTag("confirm_record_payment_button")

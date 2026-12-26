@@ -54,12 +54,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.Customer
 import com.example.data.model.PartyType
 import com.example.data.model.PaymentMethod
+import com.example.data.model.PaymentStatus
 import com.example.data.model.Sale
 import com.example.ui.components.ConfirmDeleteDialog
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.LabeledInputField
 import com.example.ui.components.SearchField
 import com.example.ui.components.StatusBadge
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberDeep
 import com.example.ui.theme.CoralContainerLight
 import com.example.ui.theme.CoralDeep
 import com.example.ui.theme.EmeraldContainerLight
@@ -83,7 +86,7 @@ fun CustomersScreen(
     var editingCustomer by remember { mutableStateOf<Customer?>(null) }
     var deletingCustomer by remember { mutableStateOf<Customer?>(null) }
     var detailCustomer by remember { mutableStateOf<Customer?>(null) }
-    var payingCustomer by remember { mutableStateOf<Customer?>(null) }
+    var payingTarget by remember { mutableStateOf<Pair<Customer, Sale?>?>(null) }
 
     val filtered = remember(data.customers, query) {
         val q = query.trim().lowercase()
@@ -240,7 +243,9 @@ fun CustomersScreen(
     detailCustomer?.let { cust ->
         val latestCust = data.customers.firstOrNull { it.id == cust.id } ?: cust
         val custSales = data.sales.filter { it.customerId == cust.id }
+            .sortedByDescending { it.saleDateMillis }
         val custPayments = data.payments.filter { it.partyTypeEnum == PartyType.CUSTOMER && it.partyId == cust.id }
+            .sortedByDescending { it.paymentDateMillis }
         AlertDialog(
             onDismissRequest = { detailCustomer = null },
             title = { Text(latestCust.name, fontWeight = FontWeight.Bold) },
@@ -251,46 +256,149 @@ fun CustomersScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Phone: ${latestCust.phone.ifBlank { "—" }}")
-                    Text("Address: ${latestCust.address.ifBlank { "—" }}")
-                    Text(
-                        "Total: ${Formatters.currency(latestCust.totalPurchases, sym)} • Paid: ${Formatters.currency(latestCust.totalPaid, sym)} • Due: ${Formatters.currency(latestCust.outstandingBalance, sym)}",
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (latestCust.outstandingBalance > 0.01) CoralDeep else EmeraldDeep
-                    )
+                    Text("Phone: ${latestCust.phone.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                    Text("Address: ${latestCust.address.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Total Purchases", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${custSales.size} invoice(s)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Total Amount", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Formatters.currency(latestCust.totalPurchases, sym), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Total Paid", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Formatters.currency(latestCust.totalPaid, sym), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = EmeraldDeep)
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Outstanding Balance", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    Formatters.currency(latestCust.outstandingBalance, sym),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (latestCust.outstandingBalance > 0.01) CoralDeep else EmeraldDeep
+                                )
+                            }
+                        }
+                    }
                     HorizontalDivider()
-                    Text("Purchase History (${custSales.size})", fontWeight = FontWeight.Bold)
+                    Text("Related Sales (${custSales.size})", fontWeight = FontWeight.Bold)
                     if (custSales.isEmpty()) {
-                        Text("No invoices yet.", style = MaterialTheme.typography.bodySmall)
+                        Text("No invoices yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         custSales.forEach { s ->
-                            Row(
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
                                         detailCustomer = null
                                         onOpenInvoice(s.id)
                                     }
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("${s.invoiceNumber} (${Formatters.date(s.saleDateMillis, dateFmt)})", style = MaterialTheme.typography.bodySmall)
-                                Text(Formatters.currency(s.totalAmount, sym), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "${s.invoiceNumber} • ${Formatters.date(s.saleDateMillis, dateFmt)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "Bill: ${Formatters.currency(s.totalAmount, sym)} • Paid: ${Formatters.currency(s.paidAmount, sym)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        StatusBadge(
+                                            label = s.statusEnum.badgeLabel,
+                                            containerColor = when (s.statusEnum) {
+                                                PaymentStatus.PAID -> EmeraldContainerLight
+                                                PaymentStatus.PARTIAL -> AmberContainerLight
+                                                PaymentStatus.PENDING -> CoralContainerLight
+                                            },
+                                            contentColor = when (s.statusEnum) {
+                                                PaymentStatus.PAID -> EmeraldDeep
+                                                PaymentStatus.PARTIAL -> AmberDeep
+                                                PaymentStatus.PENDING -> CoralDeep
+                                            }
+                                        )
+                                    }
+                                    if (s.remainingBalance > 0.01) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "Due: ${Formatters.currency(s.remainingBalance, sym)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CoralDeep
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    detailCustomer = null
+                                                    payingTarget = latestCust to s
+                                                },
+                                                modifier = Modifier.testTag("customer_receive_payment_${s.invoiceNumber}")
+                                            ) {
+                                                Text("Receive Payment")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     HorizontalDivider()
-                    Text("Payments (${custPayments.size})", fontWeight = FontWeight.Bold)
+                    Text("Payment History (${custPayments.size})", fontWeight = FontWeight.Bold)
                     if (custPayments.isEmpty()) {
-                        Text("No payments recorded.", style = MaterialTheme.typography.bodySmall)
+                        Text("No payments recorded.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         custPayments.forEach { p ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${p.methodEnum.label} • ${Formatters.date(p.paymentDateMillis, dateFmt)}", style = MaterialTheme.typography.bodySmall)
-                                Text(Formatters.currency(p.amount, sym), color = EmeraldDeep, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${p.referenceLabel?.let { "$it • " } ?: ""}${p.methodEnum.label}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        Formatters.dateTime(p.paymentDateMillis, dateFmt),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (p.notes.isNotBlank()) {
+                                        Text(
+                                            p.notes,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text(
+                                    Formatters.currency(p.amount, sym),
+                                    color = EmeraldDeep,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                     }
@@ -300,9 +408,9 @@ fun CustomersScreen(
                 if (latestCust.outstandingBalance > 0.01) {
                     Button(onClick = {
                         detailCustomer = null
-                        payingCustomer = latestCust
+                        payingTarget = latestCust to null
                     }) {
-                        Text("Collect Payment")
+                        Text("Receive Payment")
                     }
                 } else {
                     TextButton(onClick = { detailCustomer = null }) { Text("Close") }
@@ -316,16 +424,21 @@ fun CustomersScreen(
         )
     }
 
-    payingCustomer?.let { cust ->
+    payingTarget?.let { (cust, sale) ->
+        val maxDue = sale?.remainingBalance ?: cust.outstandingBalance
         RecordPaymentDialog(
-            title = "Collect Payment — ${cust.name}",
-            subtitle = "Outstanding Balance: ${Formatters.currency(cust.outstandingBalance, sym)}",
-            maxAmount = cust.outstandingBalance,
+            title = if (sale != null) "Receive Payment — ${sale.invoiceNumber}" else "Receive Payment — ${cust.name}",
+            subtitle = if (sale != null) "Enter payment received for this invoice." else "Enter payment received toward outstanding balance.",
+            maxAmount = maxDue,
             currencySymbol = sym,
             isBusy = isBusy,
-            onDismiss = { payingCustomer = null },
+            customerName = cust.name,
+            customerPhone = cust.phone.ifBlank { sale?.customerPhone ?: "" },
+            originalBillAmount = sale?.totalAmount ?: cust.totalPurchases,
+            previouslyPaidAmount = sale?.paidAmount ?: cust.totalPaid,
+            onDismiss = { payingTarget = null },
             onSubmit = { amt, method, notes ->
-                onRecordPayment(cust, null, amt, method, notes) { payingCustomer = null }
+                onRecordPayment(cust, sale, amt, method, notes) { payingTarget = null }
             }
         )
     }

@@ -9,6 +9,7 @@ import com.example.data.model.PartyType
 import com.example.data.model.Payment
 import com.example.data.model.PaymentMethod
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentType
 import com.example.data.model.Product
 import com.example.data.model.Purchase
 import com.example.data.model.PurchaseLineItem
@@ -17,6 +18,7 @@ import com.example.data.model.SaleLineItem
 import com.example.data.model.ShopSettings
 import com.example.data.model.StockMovement
 import com.example.data.model.Supplier
+import com.example.util.FinancialCalculator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -48,6 +50,12 @@ data class PurchaseLineDraft(
     val product: Product,
     val quantity: Long,
     val unitCost: Double
+)
+
+data class NewCustomerDraft(
+    val name: String,
+    val phone: String = "",
+    val address: String = ""
 )
 
 class ShopRepository(
@@ -402,14 +410,17 @@ class ShopRepository(
     suspend fun createSale(
         userId: String,
         customer: Customer?,
+        newCustomer: NewCustomerDraft? = null,
         cartLines: List<CartLineDraft>,
         discount: Double,
         applyTax: Boolean,
         taxRatePercent: Double,
         paidAmountInput: Double,
         paymentMethod: PaymentMethod,
+        paymentType: PaymentType = PaymentType.FULL,
         notes: String,
-        saleDateMillis: Long = System.currentTimeMillis()
+        saleDateMillis: Long = System.currentTimeMillis(),
+        clientSaleId: String? = null
     ): Result<Sale> {
         var path = "users/$userId/sales"
         return try {
@@ -417,22 +428,47 @@ class ShopRepository(
             require(cartLines.isNotEmpty()) { "Add at least one product to the sale." }
             require(cartLines.size <= 100) { "A single sale can contain up to 100 line items." }
             require(discount >= 0.0) { "Discount cannot be negative." }
-            require(paidAmountInput >= 0.0) { "Paid amount cannot be negative." }
+            require(paidAmountInput >= 0.0) { "Amount received cannot be negative." }
             cartLines.forEach { line ->
                 require(line.quantity > 0L) { "Quantity for ${line.product.name} must be at least 1." }
                 require(line.unitPrice >= 0.0) { "Price for ${line.product.name} cannot be negative." }
             }
 
+            val trimmedNewName = newCustomer?.name?.trim().orEmpty()
+            val trimmedNewPhone = newCustomer?.phone?.trim().orEmpty()
+            val trimmedNewAddress = newCustomer?.address?.trim().orEmpty()
+            val shouldCreateCustomer = customer?.id.isNullOrBlank() && trimmedNewName.isNotBlank()
+
             val settingsRef = userRoot(uid).collection("shop_settings").document("profile")
-            val saleRef = userRoot(uid).collection("sales").document()
+            val salesCol = userRoot(uid).collection("sales")
+            val safeClientId = clientSaleId?.trim()?.takeIf {
+                it.isNotEmpty() && it.length <= 128 && it.matches(Regex("^[a-zA-Z0-9_\\-]+$"))
+            }
+            val saleRef = if (safeClientId != null) salesCol.document(safeClientId) else salesCol.document()
             path = saleRef.path
-            val customerRef = customer?.id?.takeIf { it.isNotBlank() }?.let {
+
+            val existingCustomerRef = customer?.id?.takeIf { it.isNotBlank() }?.let {
                 userRoot(uid).collection("customers").document(it)
+            }
+            val newCustomerRef = if (shouldCreateCustomer) {
+                userRoot(uid).collection("customers").document()
+            } else {
+                null
             }
 
             val createdSale = db.runTransaction { tx ->
+                // Guard against duplicate sale creation when same clientSaleId is retried/double-clicked
+                val existingSaleSnap = if (safeClientId != null) tx.get(saleRef) else null
+                if (existingSaleSnap != null && existingSaleSnap.exists()) {
+                    val existingObj = existingSaleSnap.toObject(
+                        Sale::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    if (existingObj != null) return@runTransaction existingObj
+                }
+
                 val settingsSnap = tx.get(settingsRef)
-                val customerSnap = customerRef?.let { tx.get(it) }
+                val customerSnap = existingCustomerRef?.let { tx.get(it) }
                 val productSnaps = cartLines.map { line ->
                     line to tx.get(userRoot(uid).collection("products").document(line.product.id))
                 }
@@ -490,15 +526,37 @@ class ShopRepository(
                     0.0
                 }
                 val totalAmount = roundCurrency(netAfterDiscount + taxAmount)
-                val paidAmount = roundCurrency(paidAmountInput.coerceIn(0.0, totalAmount))
-                val remainingBalance = roundCurrency((totalAmount - paidAmount).coerceAtLeast(0.0))
-                val paymentStatus = when {
-                    remainingBalance <= 0.01 -> PaymentStatus.PAID
-                    paidAmount > 0.0 -> PaymentStatus.PARTIAL
-                    else -> PaymentStatus.PENDING
+
+                if (paidAmountInput > totalAmount + 0.01) {
+                    throw IllegalStateException("Amount received cannot exceed the total bill.")
                 }
-                if (customerRef == null && remainingBalance > 0.01) {
-                    throw IllegalStateException("Select a customer to record a pending or partial balance.")
+
+                val paymentCalc = FinancialCalculator.calculateSalePayment(
+                    totalBillInput = totalAmount,
+                    selectedPaymentType = paymentType,
+                    rawAmountReceivedInput = when (paymentType) {
+                        PaymentType.FULL -> totalAmount
+                        PaymentType.PENDING -> 0.0
+                        PaymentType.PARTIAL -> paidAmountInput
+                    }
+                )
+                if (paymentCalc.validationError != null) {
+                    throw IllegalStateException(paymentCalc.validationError)
+                }
+
+                val paidAmount = paymentCalc.amountReceived
+                val remainingBalance = paymentCalc.remainingBalance
+                val paymentStatus = paymentCalc.paymentStatus
+
+                val hasExistingCustomer = existingCustomerRef != null && customerSnap != null && customerSnap.exists()
+                val effectiveCustomerRef = when {
+                    hasExistingCustomer -> existingCustomerRef
+                    newCustomerRef != null -> newCustomerRef
+                    else -> null
+                }
+
+                if (effectiveCustomerRef == null && remainingBalance > 0.01) {
+                    throw IllegalStateException("Enter customer name and phone number or select a customer for partial or pending payments.")
                 }
 
                 // Perform all writes after reads
@@ -548,47 +606,86 @@ class ShopRepository(
                     )
                 }
 
-                val effectiveCustomerName = customerSnap?.getString("name")
-                    ?: customer?.name
-                    ?: "Walk-in Customer"
+                val effectiveCustomerName: String
+                val effectiveCustomerPhone: String
+                val effectiveCustomerAddress: String
 
-                if (customerRef != null && customerSnap != null && customerSnap.exists()) {
-                    val prevPurchases = customerSnap.getDouble("totalPurchases") ?: 0.0
-                    val prevPaid = customerSnap.getDouble("totalPaid") ?: 0.0
-                    val prevOutstanding = customerSnap.getDouble("outstandingBalance") ?: 0.0
-                    tx.update(
-                        customerRef,
-                        mapOf(
-                            "totalPurchases" to roundCurrency(prevPurchases + totalAmount),
-                            "totalPaid" to roundCurrency(prevPaid + paidAmount),
-                            "outstandingBalance" to roundCurrency(prevOutstanding + remainingBalance),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                    if (paidAmount > 0.0) {
-                        val payRef = userRoot(uid).collection("payments").document()
-                        tx.set(
-                            payRef,
-                            buildPaymentMap(
-                                uid = uid,
-                                partyType = PartyType.CUSTOMER,
-                                partyId = customerRef.id,
-                                partyName = effectiveCustomerName,
-                                referenceId = saleRef.id,
-                                referenceLabel = invoiceNumber,
-                                amount = paidAmount,
-                                paymentMethod = paymentMethod,
-                                notes = "Payment on $invoiceNumber",
-                                paymentDateMillis = saleDateMillis
+                when {
+                    hasExistingCustomer && existingCustomerRef != null && customerSnap != null -> {
+                        effectiveCustomerName = (customerSnap.getString("name") ?: customer?.name ?: "Customer").take(120)
+                        val savedPhone = customerSnap.getString("phone").orEmpty()
+                        val savedAddr = customerSnap.getString("address").orEmpty()
+                        effectiveCustomerPhone = savedPhone.ifBlank { customer?.phone.orEmpty() }.take(40)
+                        effectiveCustomerAddress = savedAddr.ifBlank { customer?.address.orEmpty() }.take(250)
+
+                        val prevPurchases = customerSnap.getDouble("totalPurchases") ?: 0.0
+                        val prevPaid = customerSnap.getDouble("totalPaid") ?: 0.0
+                        val prevOutstanding = customerSnap.getDouble("outstandingBalance") ?: 0.0
+                        tx.update(
+                            existingCustomerRef,
+                            mapOf(
+                                "totalPurchases" to roundCurrency(prevPurchases + totalAmount),
+                                "totalPaid" to roundCurrency(prevPaid + paidAmount),
+                                "outstandingBalance" to roundCurrency(prevOutstanding + remainingBalance),
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
                     }
+                    newCustomerRef != null -> {
+                        effectiveCustomerName = trimmedNewName.take(120)
+                        effectiveCustomerPhone = trimmedNewPhone.take(40)
+                        effectiveCustomerAddress = trimmedNewAddress.take(250)
+                        tx.set(
+                            newCustomerRef,
+                            mapOf(
+                                "userId" to uid,
+                                "name" to effectiveCustomerName,
+                                "phone" to effectiveCustomerPhone,
+                                "address" to effectiveCustomerAddress,
+                                "totalPurchases" to totalAmount,
+                                "totalPaid" to paidAmount,
+                                "outstandingBalance" to remainingBalance,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    else -> {
+                        effectiveCustomerName = "Walk-in Customer"
+                        effectiveCustomerPhone = ""
+                        effectiveCustomerAddress = ""
+                    }
+                }
+
+                if (effectiveCustomerRef != null && paidAmount > 0.0) {
+                    val payRef = userRoot(uid).collection("payments").document()
+                    tx.set(
+                        payRef,
+                        buildPaymentMap(
+                            uid = uid,
+                            partyType = PartyType.CUSTOMER,
+                            partyId = effectiveCustomerRef.id,
+                            partyName = effectiveCustomerName,
+                            referenceId = saleRef.id,
+                            referenceLabel = invoiceNumber,
+                            amount = paidAmount,
+                            paymentMethod = paymentMethod,
+                            notes = if (paymentStatus == PaymentStatus.PAID) {
+                                "Full payment on $invoiceNumber"
+                            } else {
+                                "Initial payment on $invoiceNumber"
+                            },
+                            paymentDateMillis = saleDateMillis
+                        )
+                    )
                 }
 
                 val salePayload = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "invoiceNumber" to invoiceNumber,
-                    "customerName" to effectiveCustomerName.take(120),
+                    "customerName" to effectiveCustomerName,
+                    "customerPhone" to effectiveCustomerPhone,
+                    "customerAddress" to effectiveCustomerAddress,
                     "items" to lineItems.map { it.toMap() },
                     "subtotal" to subtotal,
                     "discount" to safeDiscount,
@@ -598,14 +695,15 @@ class ShopRepository(
                     "paidAmount" to paidAmount,
                     "remainingBalance" to remainingBalance,
                     "paymentMethod" to paymentMethod.name,
+                    "paymentType" to paymentType.name,
                     "paymentStatus" to paymentStatus.name,
                     "notes" to notes.trim().take(300),
                     "saleDateMillis" to saleDateMillis,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (customerRef != null) {
-                    salePayload["customerId"] = customerRef.id
+                if (effectiveCustomerRef != null) {
+                    salePayload["customerId"] = effectiveCustomerRef.id
                 }
                 tx.set(saleRef, salePayload)
 
@@ -613,8 +711,10 @@ class ShopRepository(
                     id = saleRef.id,
                     userId = uid,
                     invoiceNumber = invoiceNumber,
-                    customerId = customerRef?.id,
+                    customerId = effectiveCustomerRef?.id,
                     customerName = effectiveCustomerName,
+                    customerPhone = effectiveCustomerPhone,
+                    customerAddress = effectiveCustomerAddress,
                     items = lineItems,
                     subtotal = subtotal,
                     discount = safeDiscount,
@@ -624,6 +724,7 @@ class ShopRepository(
                     paidAmount = paidAmount,
                     remainingBalance = remainingBalance,
                     paymentMethod = paymentMethod.name,
+                    paymentType = paymentType.name,
                     paymentStatus = paymentStatus.name,
                     notes = notes.trim().take(300),
                     saleDateMillis = saleDateMillis
@@ -739,12 +840,22 @@ class ShopRepository(
                 } else 0.0
                 val taxAmount = roundCurrency(netAfterDiscount * taxRatio.coerceAtLeast(0.0))
                 val totalAmount = roundCurrency(netAfterDiscount + taxAmount)
+                if (paidAmountInput > totalAmount + 0.01) {
+                    throw IllegalStateException("Paid amount cannot exceed the total bill.")
+                }
                 val paidAmount = roundCurrency(paidAmountInput.coerceIn(0.0, totalAmount))
-                val remainingBalance = roundCurrency((totalAmount - paidAmount).coerceAtLeast(0.0))
+                val remainingBalance = roundCurrency((totalAmount - paidAmount).coerceAtLeast(0.0)).let {
+                    if (it <= 0.01) 0.0 else it
+                }
                 val status = when {
                     remainingBalance <= 0.01 -> PaymentStatus.PAID
                     paidAmount > 0.0 -> PaymentStatus.PARTIAL
                     else -> PaymentStatus.PENDING
+                }
+                val derivedType = when (status) {
+                    PaymentStatus.PAID -> PaymentType.FULL
+                    PaymentStatus.PARTIAL -> PaymentType.PARTIAL
+                    PaymentStatus.PENDING -> PaymentType.PENDING
                 }
 
                 if (customerRef == null && remainingBalance > 0.01) {
@@ -781,6 +892,7 @@ class ShopRepository(
                         "paidAmount" to paidAmount,
                         "remainingBalance" to remainingBalance,
                         "paymentMethod" to paymentMethod.name,
+                        "paymentType" to derivedType.name,
                         "paymentStatus" to status.name,
                         "notes" to notes.trim().take(300),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1249,20 +1361,24 @@ class ShopRepository(
                 }
 
                 if (saleSnap != null && saleSnap.exists()) {
+                    val saleTotal = saleSnap.getDouble("totalAmount") ?: 0.0
                     val saleRemaining = saleSnap.getDouble("remainingBalance") ?: 0.0
                     val salePaid = saleSnap.getDouble("paidAmount") ?: 0.0
-                    if (amount > saleRemaining + 0.01) {
-                        throw IllegalStateException("Payment exceeds invoice remaining balance.")
+                    val calc = FinancialCalculator.calculatePaymentCollection(
+                        originalBillInput = saleTotal,
+                        previouslyPaidInput = salePaid,
+                        currentRemainingInput = saleRemaining,
+                        rawNewPaymentInput = amount
+                    )
+                    if (calc.validationError != null) {
+                        throw IllegalStateException(calc.validationError)
                     }
-                    val newRemaining = max(0.0, roundCurrency(saleRemaining - amount))
-                    val newPaid = roundCurrency(salePaid + amount)
-                    val newStatus = if (newRemaining <= 0.01) PaymentStatus.PAID else PaymentStatus.PARTIAL
                     tx.update(
                         saleSnap.reference,
                         mapOf(
-                            "paidAmount" to newPaid,
-                            "remainingBalance" to newRemaining,
-                            "paymentStatus" to newStatus.name,
+                            "paidAmount" to calc.updatedPaidTotal,
+                            "remainingBalance" to calc.updatedRemaining,
+                            "paymentStatus" to calc.updatedStatus.name,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
@@ -1277,13 +1393,14 @@ class ShopRepository(
                     )
                 )
 
+                val effectivePartyName = (custSnap.getString("name") ?: customer.name).take(120)
                 tx.set(
                     payRef,
                     buildPaymentMap(
                         uid = uid,
                         partyType = PartyType.CUSTOMER,
                         partyId = customer.id,
-                        partyName = customer.name,
+                        partyName = effectivePartyName,
                         referenceId = linkedSale?.id,
                         referenceLabel = linkedSale?.invoiceNumber,
                         amount = amount,

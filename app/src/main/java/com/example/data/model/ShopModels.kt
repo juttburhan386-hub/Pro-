@@ -15,6 +15,7 @@ sealed interface UiState<out T> {
 
 enum class PaymentMethod(val label: String) {
     CASH("Cash"),
+    BANK_TRANSFER("Bank Transfer"),
     CARD("Card"),
     OTHER("Other");
 
@@ -24,10 +25,21 @@ enum class PaymentMethod(val label: String) {
     }
 }
 
-enum class PaymentStatus(val label: String) {
-    PAID("Paid"),
-    PARTIAL("Partial"),
-    PENDING("Pending");
+enum class PaymentType(val label: String, val shortLabel: String) {
+    FULL("Full Payment", "Full"),
+    PARTIAL("Partial Payment", "Partial"),
+    PENDING("Pending Payment", "Pending");
+
+    companion object {
+        fun fromRaw(raw: String?): PaymentType =
+            entries.firstOrNull { it.name == raw } ?: FULL
+    }
+}
+
+enum class PaymentStatus(val label: String, val badgeLabel: String) {
+    PAID("Paid", "PAID"),
+    PARTIAL("Partially Paid", "PARTIALLY PAID"),
+    PENDING("Pending", "PENDING");
 
     companion object {
         fun fromRaw(raw: String?): PaymentStatus =
@@ -325,6 +337,8 @@ data class Sale(
     val invoiceNumber: String = "",
     val customerId: String? = null,
     val customerName: String = "Walk-in Customer",
+    val customerPhone: String = "",
+    val customerAddress: String = "",
     val items: List<SaleLineItem> = emptyList(),
     val subtotal: Double = 0.0,
     val discount: Double = 0.0,
@@ -334,6 +348,7 @@ data class Sale(
     val paidAmount: Double = 0.0,
     val remainingBalance: Double = 0.0,
     val paymentMethod: String = PaymentMethod.CASH.name,
+    val paymentType: String = "",
     val paymentStatus: String = PaymentStatus.PAID.name,
     val notes: String = "",
     val saleDateMillis: Long = 0L,
@@ -342,6 +357,13 @@ data class Sale(
 ) {
     @get:Exclude val methodEnum: PaymentMethod get() = PaymentMethod.fromRaw(paymentMethod)
     @get:Exclude val statusEnum: PaymentStatus get() = PaymentStatus.fromRaw(paymentStatus)
+    @get:Exclude val paymentTypeEnum: PaymentType
+        get() = if (paymentType.isNotBlank()) PaymentType.fromRaw(paymentType)
+        else when {
+            remainingBalance <= 0.01 -> PaymentType.FULL
+            paidAmount > 0.01 -> PaymentType.PARTIAL
+            else -> PaymentType.PENDING
+        }
     @get:Exclude val netRevenue: Double get() = (subtotal - discount).coerceAtLeast(0.0)
     @get:Exclude val grossProfit: Double get() = netRevenue - totalCost
 }

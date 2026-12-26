@@ -5,7 +5,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Customer
 import com.example.data.model.Expense
 import com.example.data.model.PaymentMethod
+import com.example.data.model.Payment
 import com.example.data.model.PaymentStatus
+import com.example.data.model.PaymentType
+import com.example.data.model.PartyType
 import com.example.data.model.Product
 import com.example.data.model.Sale
 import com.example.data.model.SaleLineItem
@@ -173,6 +176,152 @@ class FinancialAndCsvUnitTest {
         assertFalse(settingsMap.containsKey("id"))
         assertEquals("PKR", settingsMap["currencyCode"])
         assertEquals("Rs.", settingsMap["currencySymbol"])
+    }
+
+    @Test
+    fun `test 1 full payment bill 5000 received 5000 marks PAID with remaining 0`() {
+        val calc = FinancialCalculator.calculateSalePayment(
+            totalBillInput = 5000.0,
+            selectedPaymentType = PaymentType.FULL,
+            rawAmountReceivedInput = 5000.0
+        )
+        assertNull(calc.validationError)
+        assertEquals(5000.0, calc.amountReceived, 0.01)
+        assertEquals(0.0, calc.remainingBalance, 0.01)
+        assertEquals(PaymentStatus.PAID, calc.paymentStatus)
+        assertEquals("PAID", calc.paymentStatus.badgeLabel)
+        assertEquals(PaymentType.FULL, calc.paymentType)
+    }
+
+    @Test
+    fun `test 2 partial payment bill 5000 received 2000 marks PARTIALLY PAID with remaining 3000`() {
+        val calc = FinancialCalculator.calculateSalePayment(
+            totalBillInput = 5000.0,
+            selectedPaymentType = PaymentType.PARTIAL,
+            rawAmountReceivedInput = 2000.0
+        )
+        assertNull(calc.validationError)
+        assertEquals(2000.0, calc.amountReceived, 0.01)
+        assertEquals(3000.0, calc.remainingBalance, 0.01)
+        assertEquals(PaymentStatus.PARTIAL, calc.paymentStatus)
+        assertEquals("PARTIALLY PAID", calc.paymentStatus.badgeLabel)
+        assertEquals(PaymentType.PARTIAL, calc.paymentType)
+
+        // Edge case: entering full bill inside Partial auto-marks PAID
+        val fullViaPartial = FinancialCalculator.calculateSalePayment(5000.0, PaymentType.PARTIAL, 5000.0)
+        assertNull(fullViaPartial.validationError)
+        assertEquals(PaymentStatus.PAID, fullViaPartial.paymentStatus)
+        assertEquals(0.0, fullViaPartial.remainingBalance, 0.01)
+
+        // Edge case: entering zero inside Partial auto-marks PENDING
+        val zeroViaPartial = FinancialCalculator.calculateSalePayment(5000.0, PaymentType.PARTIAL, 0.0)
+        assertNull(zeroViaPartial.validationError)
+        assertEquals(PaymentStatus.PENDING, zeroViaPartial.paymentStatus)
+        assertEquals(5000.0, zeroViaPartial.remainingBalance, 0.01)
+    }
+
+    @Test
+    fun `test 3 pending payment bill 5000 received 0 marks PENDING with remaining 5000`() {
+        val calc = FinancialCalculator.calculateSalePayment(
+            totalBillInput = 5000.0,
+            selectedPaymentType = PaymentType.PENDING,
+            rawAmountReceivedInput = 0.0
+        )
+        assertNull(calc.validationError)
+        assertEquals(0.0, calc.amountReceived, 0.01)
+        assertEquals(5000.0, calc.remainingBalance, 0.01)
+        assertEquals(PaymentStatus.PENDING, calc.paymentStatus)
+        assertEquals("PENDING", calc.paymentStatus.badgeLabel)
+        assertEquals(PaymentType.PENDING, calc.paymentType)
+    }
+
+    @Test
+    fun `test 4 subsequent payment collection updates remaining balance and status`() {
+        val collect = FinancialCalculator.calculatePaymentCollection(
+            originalBillInput = 5000.0,
+            previouslyPaidInput = 2000.0,
+            currentRemainingInput = 3000.0,
+            rawNewPaymentInput = 1000.0
+        )
+        assertNull(collect.validationError)
+        assertEquals(3000.0, collect.updatedPaidTotal, 0.01)
+        assertEquals(2000.0, collect.updatedRemaining, 0.01)
+        assertEquals(PaymentStatus.PARTIAL, collect.updatedStatus)
+        assertEquals("PARTIALLY PAID", collect.updatedStatus.badgeLabel)
+
+        val finalCollect = FinancialCalculator.calculatePaymentCollection(
+            originalBillInput = 5000.0,
+            previouslyPaidInput = 3000.0,
+            currentRemainingInput = 2000.0,
+            rawNewPaymentInput = 2000.0
+        )
+        assertNull(finalCollect.validationError)
+        assertEquals(5000.0, finalCollect.updatedPaidTotal, 0.01)
+        assertEquals(0.0, finalCollect.updatedRemaining, 0.01)
+        assertEquals(PaymentStatus.PAID, finalCollect.updatedStatus)
+    }
+
+    @Test
+    fun `test 5 sale and immutable payment models preserve customer phone address bank transfer and legacy fallback`() {
+        val sale = Sale(
+            id = "sale_1",
+            userId = "uid_1",
+            invoiceNumber = "INV-2001",
+            customerId = "cust_1",
+            customerName = "Ahmed Khan",
+            customerPhone = "03001234567",
+            customerAddress = "Main Bazaar",
+            totalAmount = 5000.0,
+            paidAmount = 2000.0,
+            remainingBalance = 3000.0,
+            paymentMethod = PaymentMethod.BANK_TRANSFER.name,
+            paymentType = PaymentType.PARTIAL.name,
+            paymentStatus = PaymentStatus.PARTIAL.name
+        )
+        assertEquals("03001234567", sale.customerPhone)
+        assertEquals("Main Bazaar", sale.customerAddress)
+        assertEquals(PaymentMethod.BANK_TRANSFER, sale.methodEnum)
+        assertEquals(PaymentType.PARTIAL, sale.paymentTypeEnum)
+        assertEquals("PARTIALLY PAID", sale.statusEnum.badgeLabel)
+
+        val paymentRecord = Payment(
+            id = "pay_1",
+            partyType = PartyType.CUSTOMER.name,
+            partyId = "cust_1",
+            partyName = "Ahmed Khan",
+            referenceId = "sale_1",
+            referenceLabel = "INV-2001",
+            amount = 1000.0,
+            paymentMethod = PaymentMethod.BANK_TRANSFER.name
+        )
+        assertEquals(PartyType.CUSTOMER, paymentRecord.partyTypeEnum)
+        assertEquals(PaymentMethod.BANK_TRANSFER, paymentRecord.methodEnum)
+
+        // Legacy sale without paymentType derives properly from paid/remaining
+        val legacyFull = Sale(totalAmount = 1000.0, paidAmount = 1000.0, remainingBalance = 0.0, paymentType = "")
+        val legacyPartial = Sale(totalAmount = 1000.0, paidAmount = 400.0, remainingBalance = 600.0, paymentType = "")
+        val legacyPending = Sale(totalAmount = 1000.0, paidAmount = 0.0, remainingBalance = 1000.0, paymentType = "")
+        assertEquals(PaymentType.FULL, legacyFull.paymentTypeEnum)
+        assertEquals(PaymentType.PARTIAL, legacyPartial.paymentTypeEnum)
+        assertEquals(PaymentType.PENDING, legacyPending.paymentTypeEnum)
+    }
+
+    @Test
+    fun `test 6 negative and overpayment amounts are rejected with validation errors`() {
+        val overSale = FinancialCalculator.calculateSalePayment(5000.0, PaymentType.PARTIAL, 6000.0)
+        assertTrue(!overSale.validationError.isNullOrBlank())
+
+        val negSale = FinancialCalculator.calculateSalePayment(5000.0, PaymentType.PARTIAL, -100.0)
+        assertTrue(!negSale.validationError.isNullOrBlank())
+
+        val overCollect = FinancialCalculator.calculatePaymentCollection(5000.0, 2000.0, 3000.0, 4000.0)
+        assertTrue(!overCollect.validationError.isNullOrBlank())
+
+        val zeroCollect = FinancialCalculator.calculatePaymentCollection(5000.0, 2000.0, 3000.0, 0.0)
+        assertTrue(!zeroCollect.validationError.isNullOrBlank())
+
+        val negCollect = FinancialCalculator.calculatePaymentCollection(5000.0, 2000.0, 3000.0, -50.0)
+        assertTrue(!negCollect.validationError.isNullOrBlank())
     }
 }
 

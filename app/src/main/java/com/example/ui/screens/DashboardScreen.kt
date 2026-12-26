@@ -437,7 +437,7 @@ fun DashboardScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         StatusBadge(
-                                            label = sale.statusEnum.label,
+                                            label = sale.statusEnum.badgeLabel,
                                             containerColor = when (sale.statusEnum) {
                                                 PaymentStatus.PAID -> EmeraldContainerLight
                                                 PaymentStatus.PARTIAL -> Color(0xFFFEF3C7)
